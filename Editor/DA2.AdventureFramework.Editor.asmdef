@@ -1,0 +1,5 @@
+{
+  "name": "DA2.AdventureFramework.Editor",
+  "rootNamespace": "DA2.AdventureFramework.Editor",
+  "includePlatforms": ["Editor"]
+}

@@ -1,0 +1,99 @@
+.adventure-window {
+    flex-grow: 1;
+}
+
+.adventure-body {
+    flex-grow: 1;
+    flex-direction: row;
+}
+
+.adventure-zoom {
+    margin-left: 8px;
+    align-self: center;
+}
+
+.adventure-viewport {
+    flex-grow: 1;
+    min-width: 0;
+    overflow: hidden;
+    background-color: #26292e;
+}
+
+.adventure-content {
+    position: absolute;
+    left: 0;
+    top: 0;
+    right: 0;
+    bottom: 0;
+}
+
+.adventure-node {
+    position: absolute;
+    background-color: #30363e;
+    color: #eef1f4;
+    border-width: 1px;
+    border-color: #59636f;
+    border-radius: 6px;
+    overflow: hidden;
+}
+
+.adventure-node-selected {
+    border-color: #88b8ed;
+    border-width: 2px;
+}
+
+.adventure-node-title {
+    padding: 8px 10px;
+    background-color: #414c59;
+    -unity-font-style: bold;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+}
+
+.adventure-node-status {
+    padding: 9px 10px;
+    color: #c4cdd8;
+}
+
+.adventure-warning {
+    color: #ffd08a;
+}
+
+.adventure-resize {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    width: 15px;
+    height: 15px;
+    background-color: #596777;
+    border-top-left-radius: 7px;
+}
+
+.adventure-sidebar {
+    width: 240px;
+    flex-shrink: 0;
+    padding: 10px;
+    border-left-width: 1px;
+    border-left-color: #60656b;
+}
+
+.adventure-inspector {
+    flex-grow: 1;
+    margin-top: 10px;
+}
+
+.adventure-inspector-title {
+    -unity-font-style: bold;
+    font-size: 14px;
+    white-space: normal;
+}
+
+.adventure-path, .adventure-message {
+    white-space: normal;
+    margin-top: 6px;
+}
+
+.adventure-inspector-action {
+    margin-top: 10px;
+}

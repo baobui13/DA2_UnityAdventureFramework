@@ -1,0 +1,8 @@
+{
+  "name": "com.da2.adventure-framework",
+  "displayName": "Adventure Framework",
+  "version": "0.1.0",
+  "unity": "6000.3",
+  "description": "Editor tools for authoring point-and-click adventure games.",
+  "keywords": ["adventure", "scene", "node-editor"]
+}
