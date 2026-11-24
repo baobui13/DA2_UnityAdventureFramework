@@ -1,0 +1,8 @@
+{
+  "name": "DA2.AdventureFramework.Editor.Tests",
+  "rootNamespace": "DA2.AdventureFramework.Editor.Tests",
+  "references": ["DA2.AdventureFramework.Editor"],
+  "includePlatforms": ["Editor"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "autoReferenced": false
+}
