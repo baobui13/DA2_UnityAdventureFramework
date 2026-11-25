@@ -97,3 +97,28 @@
 .adventure-inspector-action {
     margin-top: 10px;
 }
+
+.adventure-node-header {
+    flex-direction: row;
+    background-color: #414c59;
+}
+
+.adventure-node-header > .adventure-node-title {
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+}
+
+.adventure-scene-frame {
+    background-color: #28313b;
+    border-color: #627d98;
+}
+
+.adventure-scene-frame.adventure-node-selected {
+    border-color: #88b8ed;
+}
+
+.adventure-object-node .adventure-node-header,
+.adventure-object-node .adventure-node-title {
+    background-color: #39534f;
+}

@@ -1,7 +1,11 @@
 using System;
+using System.Collections.Generic;
+using System.Linq;
 using UnityEditor;
+using UnityEditor.SceneManagement;
 using UnityEditor.UIElements;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
 
 namespace DA2.AdventureFramework.Editor
@@ -11,6 +15,10 @@ namespace DA2.AdventureFramework.Editor
         private const string StylePath = "Packages/com.da2.adventure-framework/Editor/Canvas/AdventureCanvas.uss";
 
         [SerializeField] private string selectedGuid;
+        [SerializeField] private List<string> expandedScenes = new();
+        private readonly Dictionary<string, IReadOnlyList<ObjectGraphNode>> objectGroups = new();
+        private string selectedObjectKey;
+        private bool refreshQueued;
         private CanvasWorkspace workspace;
         private CanvasViewport viewport;
         private ObjectField scope;
@@ -32,6 +40,13 @@ namespace DA2.AdventureFramework.Editor
             SceneAssetChanges.Changed += Refresh;
             Undo.undoRedoPerformed += OnUndoRedo;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
+            EditorApplication.hierarchyChanged += QueueObjectRefresh;
+            Selection.selectionChanged += OnHierarchySelection;
+            ObjectChangeEvents.changesPublished += OnObjectChanges;
+            EditorApplication.projectChanged += QueueObjectRefresh;
+            EditorSceneManager.sceneOpened += OnSceneOpened;
+            EditorSceneManager.sceneClosed += OnSceneClosed;
+            EditorSceneManager.sceneSaved += OnSceneClosed;
         }
 
         private void OnDisable()
@@ -39,6 +54,15 @@ namespace DA2.AdventureFramework.Editor
             SceneAssetChanges.Changed -= Refresh;
             Undo.undoRedoPerformed -= OnUndoRedo;
             EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
+            EditorApplication.hierarchyChanged -= QueueObjectRefresh;
+            Selection.selectionChanged -= OnHierarchySelection;
+            ObjectChangeEvents.changesPublished -= OnObjectChanges;
+            EditorApplication.projectChanged -= QueueObjectRefresh;
+            EditorApplication.delayCall -= RefreshObjects;
+            refreshQueued = false;
+            EditorSceneManager.sceneOpened -= OnSceneOpened;
+            EditorSceneManager.sceneClosed -= OnSceneClosed;
+            EditorSceneManager.sceneSaved -= OnSceneClosed;
             viewport?.CancelGesture();
         }
 
@@ -60,7 +84,7 @@ namespace DA2.AdventureFramework.Editor
             var toolbar = new Toolbar();
             toolbar.Add(new ToolbarButton(CreateScene) { text = "New Scene" });
             toolbar.Add(new ToolbarButton(Refresh) { text = "Refresh" });
-            toolbar.Add(new ToolbarButton(() => viewport.Frame(workspace.Nodes)) { text = "Frame All" });
+            toolbar.Add(new ToolbarButton(FrameCurrentGraph) { text = "Frame All" });
             zoomLabel = new Label("100%");
             zoomLabel.AddToClassList("adventure-zoom");
             toolbar.Add(zoomLabel);
@@ -69,8 +93,8 @@ namespace DA2.AdventureFramework.Editor
             var body = new VisualElement();
             body.AddToClassList("adventure-body");
             viewport = new CanvasViewport();
-            viewport.SelectionChanged += Select;
-            viewport.LayoutCommitted += (node, layout) => Run(() => ChangeLayout(node, layout));
+            viewport.SelectionChanged += SelectNode;
+            viewport.LayoutCommitted += (node, layout) => Run(() => CommitNodeLayout(node, layout));
             viewport.ZoomChanged += zoom => zoomLabel.text = $"{zoom:P0}";
             viewport.ContextMenuRequested += PopulateContextMenu;
             body.Add(viewport);
@@ -106,8 +130,10 @@ namespace DA2.AdventureFramework.Editor
                 return;
 
             viewport.UnregisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
-            viewport.Frame(workspace.Nodes);
+            FrameCurrentGraph();
         }
+
+        private void FrameCurrentGraph() => viewport.Frame(workspace.Nodes);
 
         private void Refresh()
         {
@@ -126,8 +152,7 @@ namespace DA2.AdventureFramework.Editor
                     : null);
                 scope.label = folder == "Assets" ? "Scope: Assets" : "Scene folder";
                 scope.tooltip = valid ? folder : "Choose an existing folder under Assets.";
-                viewport.SetNodes(workspace.Nodes, selectedGuid);
-                DrawInspector();
+                RefreshObjects();
                 if (!valid)
                     message.text = "Scene folder is missing. Choose a folder to resume synchronization.";
                 else if (workspace.Nodes.Count == 0)
@@ -137,11 +162,223 @@ namespace DA2.AdventureFramework.Editor
             });
         }
 
+        private void ToggleScene(string guid)
+        {
+            if (!expandedScenes.Remove(guid))
+                expandedScenes.Add(guid);
+            else if (selectedGuid == guid)
+                selectedObjectKey = null;
+
+            RefreshObjects();
+        }
+
+        private void QueueObjectRefresh()
+        {
+            if (refreshQueued || expandedScenes.Count == 0)
+                return;
+
+            refreshQueued = true;
+            EditorApplication.delayCall += RefreshObjects;
+        }
+
+        private void OnObjectChanges(ref ObjectChangeEventStream changes)
+        {
+            if (expandedScenes.Count == 0)
+                return;
+
+            for (int i = 0; i < changes.length; i++)
+            {
+                switch (changes.GetEventType(i))
+                {
+                    case ObjectChangeKind.ChangeGameObjectStructure:
+                    case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                        QueueObjectRefresh();
+                        return;
+                    case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
+                        changes.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
+                        if (EditorUtility.EntityIdToObject(change.instanceId) is AdventureObjectIdentity)
+                        {
+                            QueueObjectRefresh();
+                            return;
+                        }
+                        break;
+                }
+            }
+        }
+
+        private void RefreshObjects()
+        {
+            EditorApplication.delayCall -= RefreshObjects;
+            refreshQueued = false;
+            if (!workspace || viewport == null)
+                return;
+
+            objectGroups.Clear();
+            foreach (var node in workspace.Nodes)
+            {
+                if (node.Status != SceneStatus.Available || !expandedScenes.Contains(node.SceneGuid))
+                    continue;
+
+                var scene = SceneManager.GetSceneByPath(node.AssetPath);
+                objectGroups[node.SceneGuid] = ObjectGraphNode.Build(workspace, node.SceneGuid, ObjectAuthoring.ListSceneObjects(scene));
+            }
+
+            if (FindObjectNode(selectedObjectKey) == null)
+                selectedObjectKey = null;
+
+            RenderNodes();
+            DrawInspector();
+        }
+
+        private void RenderNodes() =>
+            viewport.SetNodes(workspace.Nodes, selectedObjectKey ?? selectedGuid, objectGroups, ToggleScene);
+
+        private ObjectGraphNode FindObjectNode(string key)
+        {
+            if (key != null)
+                foreach (var nodes in objectGroups.Values)
+                {
+                    var match = nodes.FirstOrDefault(item => item.ViewKey == key);
+                    if (match != null)
+                        return match;
+                }
+
+            return null;
+        }
+
+        private void SelectNode(string key)
+        {
+            var node = FindObjectNode(key);
+            if (node == null)
+            {
+                Select(key);
+                return;
+            }
+
+            selectedGuid = node.SceneGuid;
+            selectedObjectKey = key;
+            viewport.SetSelection(key);
+            DrawInspector();
+            if (node.Target)
+            {
+                Selection.activeGameObject = node.Target;
+                EditorGUIUtility.PingObject(node.Target);
+            }
+        }
+
+        private void OnHierarchySelection()
+        {
+            if (!workspace || viewport == null)
+                return;
+
+            GameObject selected = Selection.activeGameObject;
+            if (selected)
+            {
+                var node = FindObjectNode(selected.GetInstanceID().ToString());
+                if (node != null && node.ViewKey != selectedObjectKey)
+                {
+                    selectedGuid = node.SceneGuid;
+                    selectedObjectKey = node.ViewKey;
+                    viewport.SetSelection(selectedObjectKey);
+                    DrawInspector();
+                    return;
+                }
+            }
+
+            if (selectedObjectKey == null && selectedGuid != null)
+                DrawInspector();
+        }
+
+        private void CommitNodeLayout(ICanvasNode node, Rect layout)
+        {
+            if (node is SceneNode sceneNode)
+            {
+                ChangeLayout(sceneNode, layout);
+                if (objectGroups.ContainsKey(sceneNode.SceneGuid))
+                    RenderNodes();
+            }
+            else if (node is ObjectGraphNode objectNode && objectNode.CanEditLayout && objectNode.Layout != layout)
+            {
+                workspace.CommitObjectLayout(objectNode.SceneGuid, objectNode.LayoutId, layout);
+                RefreshObjects();
+            }
+        }
+
         private void Select(string guid)
         {
             selectedGuid = guid;
+            selectedObjectKey = null;
             viewport.SetSelection(guid);
             DrawInspector();
+        }
+
+        private void DrawObjectInspector(ObjectGraphNode node)
+        {
+            inspector.Add(new Label(node.Title));
+            inspector.Add(new Label(node.Subtitle));
+            if (node.HasWarning)
+                inspector.Add(new HelpBox("Use Manage Objects to resolve the missing or duplicate ID.", HelpBoxMessageType.Warning));
+
+            if (!node.Object)
+            {
+                var register = new Button(() => Run(() => RegisterObject(node.Target, node.Target.scene, node.SceneGuid)))
+                    { text = "Register Adventure Object" };
+                register.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+                inspector.Add(register);
+                if (!node.CanEditLayout)
+                    inspector.Add(new Label("Save the scene or register this object to arrange its node."));
+            }
+
+            var name = new TextField("Name") { value = node.Title };
+            inspector.Add(name);
+            var rename = new Button(() => Run(() =>
+            {
+                ObjectAuthoring.Rename(node.Target, name.value);
+                RefreshObjects();
+            })) { text = "Rename Object" };
+            rename.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+            inspector.Add(rename);
+            var duplicate = new Button(() => Run(() => DuplicateObject(node))) { text = "Duplicate Object" };
+            var delete = new Button(() => Run(() => DeleteObject(node))) { text = "Delete Object…" };
+            duplicate.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+            delete.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+            inspector.Add(duplicate);
+            inspector.Add(delete);
+            inspector.Add(new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), node.Object)))
+                { text = "Manage Objects" });
+        }
+
+        private void RegisterObject(GameObject target, Scene scene, string sceneGuid)
+        {
+            if (!target)
+                throw new InvalidOperationException("The selected GameObject no longer exists.");
+
+            var node = FindObjectNode(target.GetInstanceID().ToString());
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            var identity = ObjectAuthoring.Register(target, scene);
+            if (node != null)
+                workspace.CommitObjectLayout(sceneGuid, identity.InstanceId, node.Layout);
+            Undo.CollapseUndoOperations(group);
+            RefreshObjects();
+            SelectNode(target.GetInstanceID().ToString());
+        }
+
+        private void DuplicateObject(ObjectGraphNode node)
+        {
+            var copy = ObjectAuthoring.Duplicate(node.Target);
+            RefreshObjects();
+            SelectNode(copy.GetInstanceID().ToString());
+        }
+
+        private void DeleteObject(ObjectGraphNode node)
+        {
+            if (!EditorUtility.DisplayDialog("Delete Adventure Object",
+                    $"Remove {node.Title} from the scene? This operation can be undone.", "Delete Object", "Cancel"))
+                return;
+
+            ObjectAuthoring.Delete(node.Target);
+            RefreshObjects();
         }
 
         private void DrawInspector()
@@ -149,6 +386,13 @@ namespace DA2.AdventureFramework.Editor
             inspector.Clear();
             sceneNameField = null;
             nodePositionField = null;
+            var objectNode = FindObjectNode(selectedObjectKey);
+            if (objectNode != null && objectNode.Target)
+            {
+                DrawObjectInspector(objectNode);
+                return;
+            }
+
             SceneNode node = workspace.Find(selectedGuid);
             if (node == null)
             {
@@ -184,6 +428,27 @@ namespace DA2.AdventureFramework.Editor
             inspector.Add(name);
             inspector.Add(rename);
             inspector.Add(open);
+            var objects = new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))))
+                { text = "Objects" };
+            objects.SetEnabled(node.Status == SceneStatus.Available);
+            inspector.Add(objects);
+            if (objectGroups.TryGetValue(node.SceneGuid, out var children))
+            {
+                var scene = SceneManager.GetSceneByPath(node.AssetPath);
+                if (!scene.isLoaded)
+                    inspector.Add(new Label("Open the scene additively to see its objects."));
+                else if (children.Count == 0)
+                    inspector.Add(new Label("No GameObjects in this scene."));
+
+                GameObject current = Selection.activeGameObject;
+                var register = new Button(() => Run(() =>
+                {
+                    RegisterObject(current, scene, node.SceneGuid);
+                })) { text = "Register Selected GameObject" };
+                register.SetEnabled(editable && scene.isLoaded && current && current.scene == scene
+                    && !current.GetComponent<AdventureObjectIdentity>());
+                inspector.Add(register);
+            }
 
             var position = new Vector2Field("Canvas position") { value = node.Layout.position };
             nodePositionField = position;
@@ -193,8 +458,21 @@ namespace DA2.AdventureFramework.Editor
                 { text = "Apply Position" });
         }
 
-        private void PopulateContextMenu(DropdownMenu menu, SceneNode node, Vector2 graphPosition)
+        private void PopulateContextMenu(DropdownMenu menu, ICanvasNode item, Vector2 graphPosition)
         {
+            if (item is ObjectGraphNode objectNode)
+            {
+                menu.AppendAction("Select in Hierarchy", _ => SelectNode(objectNode.ViewKey));
+                var editStatus = EditorApplication.isPlayingOrWillChangePlaymode
+                    ? DropdownMenuAction.Status.Disabled : DropdownMenuAction.Status.Normal;
+                menu.AppendAction("Duplicate Object", _ => Run(() => DuplicateObject(objectNode)), editStatus);
+                menu.AppendAction("Delete Object…", _ => Run(() => DeleteObject(objectNode)), editStatus);
+                menu.AppendAction("Manage Objects", _ => Run(() =>
+                    AdventureObjectsWindow.Open(ResolveScene(objectNode.SceneGuid), objectNode.Object)));
+                return;
+            }
+
+            var node = item as SceneNode;
             bool canEditScene = workspace && SceneCatalog.IsValidFolder(workspace.Folder)
                 && !EditorApplication.isPlayingOrWillChangePlaymode;
             if (node == null)
@@ -211,6 +489,11 @@ namespace DA2.AdventureFramework.Editor
 
             menu.AppendAction("Open Additive",
                 _ => Run(() => SceneAssetCommands.Open(ResolveScene(node.SceneGuid))), sceneActionStatus);
+            menu.AppendAction("Objects", _ => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))),
+                node.Status == SceneStatus.Available ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
+            menu.AppendAction(expandedScenes.Contains(node.SceneGuid) ? "Collapse Scene" : "Expand Scene",
+                _ => Run(() => ToggleScene(node.SceneGuid)),
+                node.Status == SceneStatus.Available ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
             menu.AppendAction("Rename...", _ =>
             {
                 Select(node.SceneGuid);
@@ -241,7 +524,7 @@ namespace DA2.AdventureFramework.Editor
             Rect layout = node.Layout;
             layout.position = position;
             ChangeLayout(node, layout);
-            viewport.SetNodes(workspace.Nodes, selectedGuid);
+            RenderNodes();
         }
 
         private void ChangeLayout(SceneNode node, Rect layout)
@@ -346,6 +629,9 @@ namespace DA2.AdventureFramework.Editor
         {
             Refresh();
         }
+
+        private void OnSceneOpened(Scene _, OpenSceneMode mode) => QueueObjectRefresh();
+        private void OnSceneClosed(Scene _) => QueueObjectRefresh();
 
         private void Run(Action operation)
         {

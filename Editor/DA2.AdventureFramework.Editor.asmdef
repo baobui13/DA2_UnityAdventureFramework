@@ -1,5 +1,6 @@
 {
   "name": "DA2.AdventureFramework.Editor",
   "rootNamespace": "DA2.AdventureFramework.Editor",
+  "references": ["DA2.AdventureFramework.Runtime"],
   "includePlatforms": ["Editor"]
 }

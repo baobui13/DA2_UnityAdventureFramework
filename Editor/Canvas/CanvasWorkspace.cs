@@ -12,6 +12,7 @@ namespace DA2.AdventureFramework.Editor
 
         [SerializeField] private string folderGuid;
         [SerializeField] private List<SceneNode> nodes = new();
+        [SerializeField] private List<ObjectNodeLayout> objectLayouts = new();
 
         public string Folder => folderGuid == "Assets" ? "Assets" : AssetDatabase.GUIDToAssetPath(folderGuid);
         public IReadOnlyList<SceneNode> Nodes => nodes;
@@ -81,6 +82,27 @@ namespace DA2.AdventureFramework.Editor
             Save();
         }
 
+        public bool TryGetObjectLayout(string sceneGuid, string instanceId, out Rect layout)
+        {
+            var entry = objectLayouts.Find(item => item.Matches(sceneGuid, instanceId));
+            layout = entry?.Layout ?? default;
+            return entry != null;
+        }
+
+        public void CommitObjectLayout(string sceneGuid, string instanceId, Rect layout)
+        {
+            var entry = objectLayouts.Find(item => item.Matches(sceneGuid, instanceId));
+            if (entry != null && entry.Layout == layout)
+                return;
+
+            Undo.RecordObject(this, "Change Object Node Layout");
+            if (entry == null)
+                objectLayouts.Add(new ObjectNodeLayout(sceneGuid, instanceId, layout));
+            else
+                entry.Layout = layout;
+            Save();
+        }
+
         public void ForgetDeletedScene(string guid)
         {
             SceneNode node = Find(guid);
@@ -113,7 +135,26 @@ namespace DA2.AdventureFramework.Editor
     }
 
     [Serializable]
-    internal sealed class SceneNode
+    internal sealed class ObjectNodeLayout
+    {
+        [SerializeField] private string sceneGuid;
+        [SerializeField] private string instanceId;
+        [SerializeField] private Rect layout;
+
+        public Rect Layout { get => layout; set => layout = value; }
+
+        public ObjectNodeLayout(string sceneGuid, string instanceId, Rect layout)
+        {
+            this.sceneGuid = sceneGuid;
+            this.instanceId = instanceId;
+            this.layout = layout;
+        }
+
+        public bool Matches(string scene, string id) => sceneGuid == scene && instanceId == id;
+    }
+
+    [Serializable]
+    internal sealed class SceneNode : ICanvasNode
     {
         internal static readonly Vector2 DefaultSize = new(236, 112);
 
@@ -123,6 +164,11 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private Rect layout;
         [SerializeField] private SceneStatus status;
 
+        public string ViewKey => sceneGuid;
+        public string Subtitle => CanvasViewport.StatusText(status);
+        public string Tooltip => assetPath;
+        public bool HasWarning => status != SceneStatus.Available;
+        public bool CanEditLayout => true;
         public string NodeId => nodeId;
         public string SceneGuid => sceneGuid;
         public string AssetPath => assetPath;

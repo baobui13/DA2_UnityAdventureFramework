@@ -15,3 +15,16 @@ Right-click empty canvas space and choose **New Scene** to create the next avail
 The initial slice covers scene authoring and layout. Edge authoring and runtime scene transitions are later milestones.
 
 To discover the package's Edit Mode tests when installed from a local path, enable `com.da2.adventure-framework` in the test project's `testables` array, then open **Window > General > Test Runner**.
+
+## Author prefabs and scene objects
+
+Select a Scene Node in the Adventure Canvas and choose **Objects** from its inspector or context menu.
+
+1. Choose **New Prefab** to save an empty prefab under `Assets/`, or select an existing prefab.
+2. Use **Edit Prefab** to add shared components in Prefab Mode. Return to the scene, and choose **Open Scene Additive** if the destination is closed.
+3. Enter an optional instance name and choose **Place Object**. The instance is created in the scene selected from the Canvas. Save that scene to persist the placement.
+4. Select an object in the list to locate it in the Hierarchy. Edit Unity components in the Inspector, or use **Rename**, **Duplicate Object**, and **Delete Object** in the Objects window. Use **Assign New ID** on a chosen copy if an external duplication created a conflict.
+
+Click **+** in a Scene Node header or choose **Expand Scene** to see its Object Nodes inside that Scene Node. Click **−** to collapse it. More than one scene can stay expanded. Use **Open Additive** on a closed scene to load its objects.
+
+The expanded frame follows its Scene Node and fits its child nodes. Drag or resize children to save their graph layout independently of the scene transforms. Select a child to find its GameObject in the Hierarchy or use the Canvas inspector to rename, duplicate, or delete it. Objects created directly in the Unity Hierarchy appear automatically, including children and inactive GameObjects. Canvas and Hierarchy reflect each other’s selection, naming, duplication, and deletion. Project-only prefab assets appear after you place an instance in a scene. Save the scene to make new nodes eligible for persistent layout, or use **Register Adventure Object** to assign a gameplay ID and arrange the node immediately.

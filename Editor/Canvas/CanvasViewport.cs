@@ -5,28 +5,44 @@ using UnityEngine.UIElements;
 
 namespace DA2.AdventureFramework.Editor
 {
+    internal interface ICanvasNode
+    {
+        string ViewKey { get; }
+        string Title { get; }
+        string Subtitle { get; }
+        string Tooltip { get; }
+        bool HasWarning { get; }
+        bool CanEditLayout { get; }
+        Rect Layout { get; }
+    }
+
     internal sealed class CanvasViewport : VisualElement
     {
         private const float MinimumZoom = 0.25f;
         private const float MaximumZoom = 2.5f;
         internal const float GridSpacing = 24f;
         private static readonly Vector2 MinimumNodeSize = new(168, 96);
+        private static readonly Vector2 FrameInset = new(16, 72);
+        private static readonly Vector2 FramePadding = new(16, 16);
 
         private readonly VisualElement content = new();
         private readonly Dictionary<string, VisualElement> cards = new();
+        private readonly Dictionary<string, Rect> frameBounds = new();
+        private Vector2 draggedOffset;
+        private Vector2 draggedFrameSize;
         private Vector2 pan;
         private float zoom = 1f;
         private int pointerId = -1;
         private Vector2 dragStart;
         private Vector2 initialPan;
-        private SceneNode draggedNode;
+        private ICanvasNode draggedNode;
         private VisualElement draggedCard;
         private Rect preview;
         private bool resizing;
 
         internal event Action<string> SelectionChanged;
-        internal event Action<SceneNode, Rect> LayoutCommitted;
-        internal event Action<DropdownMenu, SceneNode, Vector2> ContextMenuRequested;
+        internal event Action<ICanvasNode, Rect> LayoutCommitted;
+        internal event Action<DropdownMenu, ICanvasNode, Vector2> ContextMenuRequested;
         internal event Action<float> ZoomChanged;
 
         public CanvasViewport()
@@ -68,46 +84,107 @@ namespace DA2.AdventureFramework.Editor
             });
         }
 
-        public void SetNodes(IReadOnlyList<SceneNode> nodes, string selection)
+        public void SetNodes(IReadOnlyList<SceneNode> nodes, string selection,
+            IReadOnlyDictionary<string, IReadOnlyList<ObjectGraphNode>> groups, Action<string> toggle)
         {
             CancelGesture();
             content.Clear();
             cards.Clear();
+            frameBounds.Clear();
 
-            foreach (SceneNode node in nodes)
+            // Draw group frames first so neighboring collapsed scenes remain accessible.
+            foreach (var scene in nodes)
             {
-                var card = new VisualElement { userData = node };
-                card.AddToClassList("adventure-node");
-                ApplyLayout(card, node.Layout);
+                if (!groups.TryGetValue(scene.SceneGuid, out var children))
+                    continue;
 
-                var title = new Label(node.Title);
-                title.AddToClassList("adventure-node-title");
-                title.tooltip = node.AssetPath;
-                card.Add(title);
-
-                var status = new Label(StatusText(node.Status));
-                status.AddToClassList("adventure-node-status");
-                if (node.Status != SceneStatus.Available)
-                    status.AddToClassList("adventure-warning");
-                card.Add(status);
-
-                var resize = new VisualElement { tooltip = "Resize node" };
-                resize.AddToClassList("adventure-resize");
-                card.Add(resize);
-
-                title.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, node, card, false));
-                resize.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, node, card, true));
-                card.RegisterCallback<PointerDownEvent>(evt =>
+                Rect bounds = GetFrameBounds(scene.Layout, children, out Vector2 offset);
+                var frame = AddCard(content, scene, bounds, Vector2.zero, false, toggle, true);
+                frameBounds.Add(scene.ViewKey, bounds);
+                foreach (var child in children)
                 {
-                    if (evt.button == 0 && pointerId < 0)
-                        SelectionChanged?.Invoke(node.SceneGuid);
-                });
+                    Rect layout = child.Layout;
+                    layout.position += offset;
+                    AddCard(frame, child, layout, offset, true, null, false);
+                }
+            }
 
-                content.Add(card);
-                cards.Add(node.SceneGuid, card);
+            foreach (var scene in nodes)
+            {
+                if (!groups.ContainsKey(scene.SceneGuid))
+                    AddCard(content, scene, scene.Layout, Vector2.zero, true, toggle, false);
             }
 
             SetSelection(selection);
+        }
+
+        internal static Rect GetFrameBounds(Rect scene, IReadOnlyList<ObjectGraphNode> children, out Vector2 offset)
+        {
+            var minimum = Vector2.zero;
+            var maximum = Vector2.zero;
+            foreach (var child in children)
+            {
+                minimum = Vector2.Min(minimum, child.Layout.min);
+                maximum = Vector2.Max(maximum, child.Layout.max);
+            }
+
+            offset = FrameInset - minimum;
+            scene.size = Vector2.Max(scene.size, maximum + offset + FramePadding);
+            return scene;
+        }
+
+        private VisualElement AddCard(VisualElement parent, ICanvasNode node, Rect layout, Vector2 offset,
+            bool canResize, Action<string> toggle, bool expanded)
+        {
+            var card = new VisualElement { userData = node };
+            card.AddToClassList("adventure-node");
+            card.EnableInClassList("adventure-scene-frame", expanded);
+            card.EnableInClassList("adventure-object-node", node is ObjectGraphNode);
+            ApplyLayout(card, layout);
+
+            var header = new VisualElement();
+            header.AddToClassList("adventure-node-header");
+            var title = new Label(node.Title) { tooltip = node.Tooltip };
+            title.AddToClassList("adventure-node-title");
+            title.RegisterCallback<PointerDownEvent>(evt =>
+                StartNodeGesture(evt, node, card, false, offset, expanded ? layout.size : Vector2.zero));
+            header.Add(title);
+            if (toggle != null && !node.HasWarning)
+            {
+                var button = new Button(() => toggle(node.ViewKey))
+                {
+                    text = expanded ? "−" : "+",
+                    tooltip = expanded ? "Collapse scene" : "Expand scene"
+                };
+                header.Add(button);
+            }
+            card.Add(header);
+
+            var status = new Label(node.Subtitle);
+            status.AddToClassList("adventure-node-status");
+            status.EnableInClassList("adventure-warning", node.HasWarning);
+            card.Add(status);
+
+            if (canResize && node.CanEditLayout)
+            {
+                var resize = new VisualElement { tooltip = "Resize node" };
+                resize.AddToClassList("adventure-resize");
+                resize.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, node, card, true, offset, Vector2.zero));
+                card.Add(resize);
+            }
+
+            card.RegisterCallback<PointerDownEvent>(evt =>
+            {
+                if (evt.button == 0)
+                {
+                    if (pointerId < 0)
+                        SelectionChanged?.Invoke(node.ViewKey);
+                    evt.StopPropagation();
+                }
+            });
+            parent.Add(card);
+            cards.Add(node.ViewKey, card);
+            return card;
         }
 
         public void SetSelection(string guid)
@@ -128,10 +205,10 @@ namespace DA2.AdventureFramework.Editor
         private void PopulateContextMenu(ContextualMenuPopulateEvent evt)
         {
             // The menu event targets the viewport. Pick the clicked element in panel coordinates.
-            SceneNode node = null;
+            ICanvasNode node = null;
             for (var element = panel.Pick(evt.mousePosition); element != null && element != this; element = element.parent)
             {
-                if (element.userData is SceneNode sceneNode)
+                if (element.userData is ICanvasNode sceneNode)
                 {
                     node = sceneNode;
                     break;
@@ -142,15 +219,15 @@ namespace DA2.AdventureFramework.Editor
             ContextMenuRequested?.Invoke(evt.menu, node, position);
         }
 
-        public void Frame(IReadOnlyList<SceneNode> nodes)
+        public void Frame(IReadOnlyList<ICanvasNode> nodes)
         {
             if (layout.width <= 0 || layout.height <= 0 || nodes.Count == 0)
                 return;
 
-            Rect bounds = nodes[0].Layout;
+            Rect bounds = GetDisplayedBounds(nodes[0]);
             for (int i = 1; i < nodes.Count; i++)
             {
-                Rect node = nodes[i].Layout;
+                Rect node = GetDisplayedBounds(nodes[i]);
                 bounds = Rect.MinMaxRect(
                     Mathf.Min(bounds.xMin, node.xMin), Mathf.Min(bounds.yMin, node.yMin),
                     Mathf.Max(bounds.xMax, node.xMax), Mathf.Max(bounds.yMax, node.yMax));
@@ -161,6 +238,9 @@ namespace DA2.AdventureFramework.Editor
             pan = layout.size * 0.5f - bounds.center * zoom;
             UpdateTransform();
         }
+
+        private Rect GetDisplayedBounds(ICanvasNode node) =>
+            frameBounds.TryGetValue(node.ViewKey, out var bounds) ? bounds : node.Layout;
 
         public void CancelGesture()
         {
@@ -192,16 +272,18 @@ namespace DA2.AdventureFramework.Editor
             return true;
         }
 
-        private void StartNodeGesture(PointerDownEvent evt, SceneNode node, VisualElement card, bool resize)
+        private void StartNodeGesture(PointerDownEvent evt, ICanvasNode node, VisualElement card, bool resize, Vector2 offset, Vector2 frameSize)
         {
-            if (evt.button != 0 || !BeginGesture(evt))
+            if (evt.button != 0 || !node.CanEditLayout || !BeginGesture(evt))
                 return;
 
             draggedNode = node;
             draggedCard = card;
             resizing = resize;
+            draggedOffset = offset;
+            draggedFrameSize = frameSize;
             preview = node.Layout;
-            SelectionChanged?.Invoke(node.SceneGuid);
+            SelectionChanged?.Invoke(node.ViewKey);
         }
 
         private void OnPointerMove(PointerMoveEvent evt)
@@ -223,7 +305,15 @@ namespace DA2.AdventureFramework.Editor
                 else
                     preview.position += delta / zoom;
 
-                ApplyLayout(draggedCard, preview);
+                if (draggedCard.parent.userData is SceneNode parent && frameBounds.TryGetValue(parent.ViewKey, out Rect bounds))
+                {
+                    if (!resizing)
+                        preview.position = Vector2.Max(preview.position, FrameInset - draggedOffset);
+                    bounds.size = Vector2.Max(bounds.size, preview.max + draggedOffset + FramePadding);
+                    ApplyLayout(draggedCard.parent, bounds);
+                }
+
+                ApplyDragLayout(draggedCard, preview);
             }
 
             evt.StopPropagation();
@@ -245,7 +335,7 @@ namespace DA2.AdventureFramework.Editor
             if (this.HasPointerCapture(id))
                 this.ReleasePointer(id);
 
-            SceneNode node = draggedNode;
+            ICanvasNode node = draggedNode;
             VisualElement card = draggedCard;
             draggedNode = null;
             draggedCard = null;
@@ -263,7 +353,19 @@ namespace DA2.AdventureFramework.Editor
             if (commit)
                 LayoutCommitted?.Invoke(node, preview);
             else
-                ApplyLayout(card, node.Layout);
+            {
+                ApplyDragLayout(card, node.Layout);
+                if (card.parent?.userData is SceneNode parent && frameBounds.TryGetValue(parent.ViewKey, out Rect bounds))
+                    ApplyLayout(card.parent, bounds);
+            }
+        }
+
+        private void ApplyDragLayout(VisualElement card, Rect rect)
+        {
+            rect.position += draggedOffset;
+            if (draggedFrameSize != Vector2.zero)
+                rect.size = draggedFrameSize;
+            ApplyLayout(card, rect);
         }
 
         private void OnWheel(WheelEvent evt)
