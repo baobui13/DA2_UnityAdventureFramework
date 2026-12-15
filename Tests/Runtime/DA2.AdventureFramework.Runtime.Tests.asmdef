@@ -1,0 +1,7 @@
+{
+  "name": "DA2.AdventureFramework.Runtime.Tests",
+  "rootNamespace": "DA2.AdventureFramework.Runtime.Tests",
+  "references": ["DA2.AdventureFramework.Runtime", "Unity.InputSystem"],
+  "optionalUnityReferences": ["TestAssemblies"],
+  "autoReferenced": false
+}
