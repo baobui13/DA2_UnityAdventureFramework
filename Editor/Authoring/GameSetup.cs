@@ -1,0 +1,319 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace DA2.AdventureFramework.Editor
+{
+    internal static class GameSetup
+    {
+        private static readonly char[] InvalidNameCharacters = "<>:\\|?*\"/".ToCharArray();
+        private static int revision;
+
+        internal static CommandResult<GameConfig> Create(string parent, string name, Action beforeBootstrap = null)
+        {
+            name = name?.Trim();
+            if (string.IsNullOrEmpty(name) || name.StartsWith(".") || name.EndsWith(".") ||
+                name.IndexOfAny(InvalidNameCharacters) >= 0 || name.Any(char.IsControl))
+                return Reject(null, parent, "INVALID_GAME_NAME", "Enter a valid game folder name.");
+            if (!SceneCatalog.IsValidFolder(parent) || !IsRuntimeFolder($"{parent}/{name}"))
+                return Reject(null, parent, "INVALID_GAME_FOLDER", "Choose a game folder under Assets outside Editor and StreamingAssets.");
+
+            string folder = $"{parent}/{name}";
+            var blocked = CheckEditMode(null, folder);
+            if (blocked != null)
+                return blocked;
+            if (Exists(folder))
+                return Reject(null, folder, "GAME_PATH_IN_USE", "The game folder already exists. Choose another name or open its GameConfig.");
+
+            var changes = new List<string>();
+            GameConfig config = null;
+            string step = "Create game folder";
+            try
+            {
+                CreateFolder(parent, name, changes);
+                step = "Create GameConfig";
+                config = ScriptableObject.CreateInstance<GameConfig>();
+                config.Initialize(name);
+                CreateAsset(config, $"{folder}/GameConfig.asset", changes);
+                return Complete(config, folder, changes, beforeBootstrap);
+            }
+            catch (Exception ex)
+            {
+                return Failure(config, folder, step, ex, changes);
+            }
+        }
+
+        internal static CommandResult<CanvasWorkspace> Open(GameConfig game)
+        {
+            string path = AssetDatabase.GetAssetPath(game);
+            if (!IsGameAsset(game, path))
+                return new(CommandStatus.Rejected, diagnostic: Diagnostic(game, path, "INVALID_GAME_CONFIG", "Select a saved GameConfig."));
+
+            var workspace = FindWorkspace(game);
+            if (!IsComplete(game, workspace))
+                return new(CommandStatus.Rejected, diagnostic: Diagnostic(game, path, "GAME_SETUP_INCOMPLETE",
+                    "Game setup is incomplete. Run Repair Setup.", "Repair Setup"));
+
+            return new(CommandStatus.Success, workspace, revision);
+        }
+
+        internal static CommandResult<GameConfig> Repair(GameConfig game)
+        {
+            string path = AssetDatabase.GetAssetPath(game);
+            if (!IsGameAsset(game, path))
+                return Reject(game, path, "INVALID_GAME_CONFIG", "Select a saved GameConfig with a valid game ID.");
+            var blocked = CheckEditMode(game, path);
+            if (blocked != null)
+                return blocked;
+            string folder = Path.GetDirectoryName(path).Replace('\\', '/');
+            if (!IsRuntimeFolder(folder))
+                return Reject(game, path, "INVALID_GAME_FOLDER", "Move GameConfig outside Editor and StreamingAssets before repair.");
+            return Complete(game, folder, new List<string>(), null);
+        }
+
+        private static CommandResult<GameConfig> Complete(GameConfig game, string folder, List<string> changes,
+            Action beforeBootstrap)
+        {
+            string step = "Check game setup";
+            string configGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(game));
+            GameConfig ReloadConfig() => AssetDatabase.LoadAssetAtPath<GameConfig>(AssetDatabase.GUIDToAssetPath(configGuid));
+            try
+            {
+                var workspace = FindWorkspace(game);
+                string entryPath = ResolveEntry(game);
+                string scenesFolder = $"{folder}/Scenes";
+                string editorFolder = $"{folder}/Editor";
+                string bootstrapPath = $"{folder}/Bootstrap.unity";
+                string templatePath = $"{scenesFolder}/Entry.unity";
+                string contentPath = $"{folder}/ContentConfig.asset";
+                string workspacePath = $"{editorFolder}/AdventureWorkspace.asset";
+
+                // Resolve existing links before filling missing pieces. A path collision belongs to its current asset.
+                if (game.ContentVersion < 1 || (game.EntrySceneId.IsValid && string.IsNullOrEmpty(entryPath)) ||
+                    (!game.EntrySceneId.IsValid && game.Scenes.Count != 0))
+                    throw new InvalidOperationException("The game has invalid content version or a broken entry registration.");
+                EnsureAvailable(game.BootstrapScene, bootstrapPath);
+                EnsureAvailable(game.ContentConfig, contentPath);
+                EnsureAvailable(workspace, workspacePath);
+                if (!game.EntrySceneId.IsValid)
+                    EnsureAvailable(null, templatePath);
+
+                step = "Create bootstrap scene";
+                if (!game.BootstrapScene)
+                {
+                    beforeBootstrap?.Invoke();
+                    SaveScene(bootstrapPath, () =>
+                    {
+                        var root = new GameObject("Adventure Bootstrap", typeof(AdventureBootstrap), typeof(AudioSource));
+                        root.GetComponent<AudioSource>().playOnAwake = false;
+                    }, changes);
+                    game = ReloadConfig();
+                    game.AssignBootstrap(AssetDatabase.LoadAssetAtPath<SceneAsset>(bootstrapPath));
+                    Save(game);
+                }
+
+                step = "Create gameplay template";
+                if (!game.EntrySceneId.IsValid)
+                {
+                    EnsureFolder(folder, "Scenes", changes);
+                    var id = SceneId.New();
+                    SaveScene(templatePath, () =>
+                    {
+                        var root = new GameObject("Gameplay");
+                        root.SetActive(false);
+                        var entry = new GameObject("Adventure Scene Entry").AddComponent<AdventureSceneEntry>();
+                        entry.InitializeTemplate(id, root);
+                    }, changes);
+                    string guid = AssetDatabase.AssetPathToGUID(templatePath, AssetPathToGUIDOptions.OnlyExistingAssets);
+                    if (string.IsNullOrEmpty(guid))
+                        throw new InvalidOperationException($"Unity did not assign a GUID for {templatePath}.");
+                    game = ReloadConfig();
+                    game.AssignInitialEntry(new SceneRegistration(id, guid, "Entry"));
+                    Save(game);
+                    entryPath = templatePath;
+                }
+
+                step = "Create content config";
+                if (!game.ContentConfig)
+                {
+                    var content = ScriptableObject.CreateInstance<ContentConfig>();
+                    CreateAsset(content, contentPath, changes);
+                    game.AssignContent(content);
+                    Save(game);
+                }
+
+                step = "Create workspace";
+                workspace = FindWorkspace(game);
+                if (!workspace)
+                {
+                    EnsureFolder(folder, "Editor", changes);
+                    workspace = ScriptableObject.CreateInstance<CanvasWorkspace>();
+                    workspace.Initialize(game, Path.GetDirectoryName(entryPath).Replace('\\', '/'));
+                    CreateAsset(workspace, workspacePath, changes);
+                }
+
+                if (!SceneCatalog.IsValidFolder(workspace.Folder))
+                {
+                    workspace.SetFolder(Path.GetDirectoryName(entryPath).Replace('\\', '/'));
+                    workspace.Save();
+                    changes.Add(AssetDatabase.GetAssetPath(workspace));
+                }
+                return new(CommandStatus.Success, game, changes.Count > 0 ? ++revision : revision, changes: changes);
+            }
+            catch (Exception ex)
+            {
+                return Failure(game ? game : ReloadConfig(), folder, step, ex, changes);
+            }
+        }
+
+        private static bool IsComplete(GameConfig game, CanvasWorkspace workspace) =>
+            game.BootstrapScene && game.ContentConfig && game.ContentVersion > 0 &&
+            !string.IsNullOrEmpty(ResolveEntry(game)) && workspace && SceneCatalog.IsValidFolder(workspace.Folder);
+
+        private static string ResolveEntry(GameConfig game)
+        {
+            if (!game.EntrySceneId.IsValid || game.Scenes.Any(scene => scene == null || !scene.SceneId.IsValid ||
+                string.IsNullOrEmpty(scene.UnityGuid)) ||
+                game.Scenes.Select(scene => scene.SceneId).Distinct().Count() != game.Scenes.Count ||
+                game.Scenes.Select(scene => scene.UnityGuid).Distinct(StringComparer.Ordinal).Count() != game.Scenes.Count)
+                return null;
+
+            var entry = game.Scenes.FirstOrDefault(scene => scene.SceneId == game.EntrySceneId);
+            if (entry == null)
+                return null;
+            var info = SceneCatalog.Resolve(entry.UnityGuid, "Assets");
+            return info.ScopeStatus == SceneStatus.Available ? info.Path : null;
+        }
+
+        private static CanvasWorkspace FindWorkspace(GameConfig game)
+        {
+            return AssetDatabase.FindAssets("t:CanvasWorkspace", new[] { "Assets" })
+                .Select(AssetDatabase.GUIDToAssetPath)
+                .OrderBy(path => path, StringComparer.Ordinal)
+                .Select(AssetDatabase.LoadAssetAtPath<CanvasWorkspace>)
+                .FirstOrDefault(workspace => workspace && workspace.Game == game);
+        }
+
+        private static bool IsGameAsset(GameConfig game, string path) =>
+            game && game.GameId.IsValid && path.StartsWith("Assets/", StringComparison.Ordinal);
+
+        private static bool IsRuntimeFolder(string folder) => !folder.Split('/')
+            .Any(segment => string.Equals(segment, "Editor", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(segment, "StreamingAssets", StringComparison.OrdinalIgnoreCase));
+
+        private static bool Exists(string path)
+        {
+            string parent = Path.GetDirectoryName(path);
+            return Directory.Exists(parent) && Directory.EnumerateFileSystemEntries(parent)
+                .Any(entry => string.Equals(Path.GetFileName(entry), Path.GetFileName(path), StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(Path.GetFileName(entry), Path.GetFileName(path) + ".meta", StringComparison.OrdinalIgnoreCase));
+        }
+
+        private static void EnsureAvailable(UnityEngine.Object assigned, string path)
+        {
+            if (!assigned && Exists(path))
+                throw new InvalidOperationException($"An unlinked asset already exists at {path}.");
+        }
+
+        private static void EnsureFolder(string parent, string name, List<string> changes)
+        {
+            if (!AssetDatabase.IsValidFolder($"{parent}/{name}"))
+                CreateFolder(parent, name, changes);
+        }
+
+        private static void CreateFolder(string parent, string name, List<string> changes)
+        {
+            string path = $"{parent}/{name}";
+            if (Exists(path))
+                throw new InvalidOperationException($"A file or folder already exists at {path}.");
+            string guid = AssetDatabase.CreateFolder(parent, name);
+            string actual = AssetDatabase.GUIDToAssetPath(guid);
+            if (!string.IsNullOrEmpty(actual))
+                changes.Add(actual);
+            if (!string.Equals(actual, path, StringComparison.Ordinal))
+                throw new InvalidOperationException($"Unity could not create {path}.");
+        }
+
+        private static void CreateAsset(UnityEngine.Object asset, string path, List<string> changes)
+        {
+            EnsureAvailable(null, path);
+            AssetDatabase.CreateAsset(asset, path);
+            if (!AssetDatabase.Contains(asset))
+                throw new InvalidOperationException($"Unity could not create {path}.");
+            changes.Add(path);
+            AssetDatabase.SaveAssetIfDirty(asset);
+        }
+
+        private static void SaveScene(string path, Action populate, List<string> changes)
+        {
+            EnsureAvailable(null, path);
+            Scene previous = SceneManager.GetActiveScene();
+            bool replaceUntitled = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(previous.path) && !previous.isDirty;
+            var previousSetup = previous.rootCount == 0 ? NewSceneSetup.EmptyScene : NewSceneSetup.DefaultGameObjects;
+            if (!replaceUntitled && Enumerable.Range(0, SceneManager.sceneCount)
+                .Any(index => string.IsNullOrEmpty(SceneManager.GetSceneAt(index).path)))
+                throw new InvalidOperationException("Save the open Untitled scene before continuing.");
+
+            Scene created = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
+                replaceUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
+            try
+            {
+                if (SceneManager.GetActiveScene() != created && !SceneManager.SetActiveScene(created))
+                    throw new InvalidOperationException($"Unity could not activate {path}.");
+                populate();
+                bool saved = EditorSceneManager.SaveScene(created, path);
+                if (saved || File.Exists(path))
+                    changes.Add(path);
+                if (!saved)
+                    throw new InvalidOperationException($"Unity could not save {path}.");
+
+                var asset = AssetDatabase.LoadAssetAtPath<SceneAsset>(path);
+                if (!asset)
+                    throw new InvalidOperationException($"Unity could not import {path}.");
+            }
+            finally
+            {
+                if (replaceUntitled)
+                    EditorSceneManager.NewScene(previousSetup, NewSceneMode.Single);
+                else
+                {
+                    if (previous.IsValid() && previous.isLoaded)
+                        SceneManager.SetActiveScene(previous);
+                    EditorSceneManager.CloseScene(created, true);
+                }
+            }
+        }
+
+        private static void Save(GameConfig game)
+        {
+            EditorUtility.SetDirty(game);
+            AssetDatabase.SaveAssetIfDirty(game);
+        }
+
+        private static CommandResult<GameConfig> CheckEditMode(GameConfig game, string path) =>
+            EditorApplication.isPlayingOrWillChangePlaymode || PrefabStageUtility.GetCurrentPrefabStage() != null
+                ? Reject(game, path, "GAME_SETUP_UNAVAILABLE", "Run game setup in Edit Mode outside Prefab Mode.")
+                : null;
+
+        private static CommandResult<GameConfig> Reject(GameConfig game, string path, string code, string message) =>
+            new(CommandStatus.Rejected, game, revision, diagnostic: Diagnostic(game, path, code, message));
+
+        private static CommandResult<GameConfig> Failure(GameConfig game, string path, string step, Exception error,
+            List<string> changes)
+        {
+            bool wrote = changes.Count > 0;
+            string fix = game && AssetDatabase.Contains(game) ? "Repair Setup" : null;
+            return new(wrote ? CommandStatus.PartialSuccess : CommandStatus.Failed, game,
+                wrote ? ++revision : revision, step, Diagnostic(game, path, "GAME_SETUP_FAILED", error.Message, fix), changes);
+        }
+
+        private static AdventureDiagnostic Diagnostic(GameConfig game, string path, string code, string message, string fix = null) =>
+            new(code, AdventureSeverity.Error, message, game ? game.GameId : default,
+                "GameConfig", game ? game.GameId.ToString() : null, path, fix);
+    }
+}

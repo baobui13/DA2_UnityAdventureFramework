@@ -1,0 +1,74 @@
+using System;
+using System.Collections.Generic;
+using UnityEditor;
+using UnityEngine;
+
+namespace DA2.AdventureFramework.Editor
+{
+    internal sealed class GameConfig : ScriptableObject
+    {
+        [SerializeField] private GameId gameId;
+        [SerializeField] private SceneId entrySceneId;
+        [SerializeField] private List<SceneRegistration> scenes = new();
+        [SerializeField] private string displayName;
+        [SerializeField] private SceneAsset bootstrapScene;
+        [SerializeField] private ContentConfig contentConfig;
+        [SerializeField] private int contentVersion = 1;
+        [SerializeField] private List<ContentMigrationReference> migrationRefs = new();
+
+        public GameId GameId => gameId;
+        public SceneId EntrySceneId => entrySceneId;
+        public IReadOnlyList<SceneRegistration> Scenes => scenes.AsReadOnly();
+        public string DisplayName => displayName;
+        public SceneAsset BootstrapScene => bootstrapScene;
+        public ContentConfig ContentConfig => contentConfig;
+        public int ContentVersion => contentVersion;
+        public IReadOnlyList<ContentMigrationReference> MigrationRefs => migrationRefs.AsReadOnly();
+
+        internal void Initialize(string title)
+        {
+            gameId = GameId.New();
+            displayName = title;
+        }
+
+        internal void AssignBootstrap(SceneAsset scene) => bootstrapScene = scene;
+        internal void AssignContent(ContentConfig content) => contentConfig = content;
+
+        internal void AssignInitialEntry(SceneRegistration registration)
+        {
+            scenes.Add(registration);
+            entrySceneId = registration.SceneId;
+        }
+    }
+
+    [Serializable]
+    internal sealed class SceneRegistration
+    {
+        [SerializeField] private SceneId sceneId;
+        [SerializeField] private string unityGuid;
+        [SerializeField] private string displayName;
+
+        public SceneId SceneId => sceneId;
+        public string UnityGuid => unityGuid;
+        public string DisplayName => displayName;
+
+        public SceneRegistration(SceneId sceneId, string unityGuid, string displayName)
+        {
+            this.sceneId = sceneId;
+            this.unityGuid = unityGuid;
+            this.displayName = displayName;
+        }
+    }
+
+    [Serializable]
+    internal sealed class ContentMigrationReference
+    {
+        [SerializeField] private int fromVersion;
+        [SerializeField] private int toVersion;
+        [SerializeField] private ScriptableObject migration;
+
+        public int FromVersion => fromVersion;
+        public int ToVersion => toVersion;
+        public ScriptableObject Migration => migration;
+    }
+}

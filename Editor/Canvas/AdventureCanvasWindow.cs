@@ -19,7 +19,7 @@ namespace DA2.AdventureFramework.Editor
         private readonly Dictionary<string, IReadOnlyList<ObjectGraphNode>> objectGroups = new();
         private string selectedObjectKey;
         private bool refreshQueued;
-        private CanvasWorkspace workspace;
+        [SerializeField] private CanvasWorkspace workspace;
         private CanvasViewport viewport;
         private ObjectField scope;
         private VisualElement inspector;
@@ -28,11 +28,33 @@ namespace DA2.AdventureFramework.Editor
         private TextField sceneNameField;
         private Vector2Field nodePositionField;
 
+        private static string RecentWorkspaceKey => $"DA2.AdventureWorkspace.{Application.dataPath}";
+
         [MenuItem("Window/Adventure Framework/Adventure Canvas")]
         private static void Open()
         {
+            string path = AssetDatabase.GUIDToAssetPath(EditorPrefs.GetString(RecentWorkspaceKey, string.Empty));
+            var recent = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(path);
+            var legacy = recent ? recent : AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(CanvasWorkspace.WorkspacePath);
+            if (legacy)
+                OpenFor(legacy);
+            else
+                GameSetupWindow.Open();
+        }
+
+        internal static void OpenFor(CanvasWorkspace target)
+        {
             var window = GetWindow<AdventureCanvasWindow>("Adventure Canvas");
             window.minSize = new Vector2(570, 320);
+            EditorPrefs.SetString(RecentWorkspaceKey, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(target)));
+            if (window.workspace == target)
+                return;
+
+            window.workspace = target;
+            window.selectedGuid = null;
+            window.selectedObjectKey = null;
+            window.expandedScenes.Clear();
+            window.CreateGUI();
         }
 
         private void OnEnable()
@@ -115,7 +137,8 @@ namespace DA2.AdventureFramework.Editor
 
             Run(() =>
             {
-                workspace = CanvasWorkspace.LoadOrCreate();
+                if (!workspace)
+                    workspace = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(CanvasWorkspace.WorkspacePath);
                 Refresh();
                 viewport.RegisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
             });

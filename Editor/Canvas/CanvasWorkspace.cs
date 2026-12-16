@@ -8,12 +8,18 @@ namespace DA2.AdventureFramework.Editor
     internal sealed class CanvasWorkspace : ScriptableObject
     {
         private const string WorkspaceFolder = "Assets/Editor/AdventureCanvas";
-        private const string WorkspacePath = WorkspaceFolder + "/CanvasWorkspace.asset";
+        internal const string WorkspacePath = WorkspaceFolder + "/CanvasWorkspace.asset";
 
+        [SerializeField] private string workspaceId;
+        [SerializeField] private int schemaVersion = 1;
+        [SerializeField] private GameConfig gameRef;
         [SerializeField] private string folderGuid;
         [SerializeField] private List<SceneNode> nodes = new();
         [SerializeField] private List<ObjectNodeLayout> objectLayouts = new();
 
+        public string WorkspaceId => workspaceId;
+        public int SchemaVersion => schemaVersion;
+        public GameConfig Game => gameRef;
         public string Folder => folderGuid == "Assets" ? "Assets" : AssetDatabase.GUIDToAssetPath(folderGuid);
         public IReadOnlyList<SceneNode> Nodes => nodes;
 
@@ -35,6 +41,13 @@ namespace DA2.AdventureFramework.Editor
             workspace.SetFolder(AssetDatabase.IsValidFolder("Assets/Scenes") ? "Assets/Scenes" : "Assets");
             AssetDatabase.CreateAsset(workspace, WorkspacePath);
             return workspace;
+        }
+
+        internal void Initialize(GameConfig game, string folder)
+        {
+            workspaceId = Guid.NewGuid().ToString("N");
+            gameRef = game;
+            SetFolder(folder);
         }
 
         public void SetFolder(string folder)
