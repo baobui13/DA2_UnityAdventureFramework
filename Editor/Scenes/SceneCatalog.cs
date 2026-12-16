@@ -3,33 +3,35 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine.SceneManagement;
 
 namespace DA2.AdventureFramework.Editor
 {
-    internal enum SceneStatus
-    {
-        Available,
-        OutsideScope,
-        Missing
-    }
-
-    internal readonly struct SceneInfo
-    {
-        public string Guid { get; }
-        public string Path { get; }
-        public string Name => System.IO.Path.GetFileNameWithoutExtension(Path);
-        public SceneStatus Status { get; }
-
-        public SceneInfo(string guid, string path, SceneStatus status)
-        {
-            Guid = guid;
-            Path = path;
-            Status = status;
-        }
-    }
-
     internal static class SceneCatalog
     {
+        public static ISceneCatalog Reader { get; } = new CatalogReader();
+
+        private sealed class CatalogReader : ISceneCatalog
+        {
+            private int revision;
+
+            public SceneInfo Resolve(string unityGuid, string scope) => SceneCatalog.Resolve(unityGuid, scope);
+
+            public SceneCatalogSnapshot Read(string scope, IEnumerable<string> includeGuids)
+            {
+                var search = IsValidFolder(scope) ? AssetDatabase.FindAssets("t:Scene", new[] { scope }) : Array.Empty<string>();
+                var scenes = search.Concat(includeGuids ?? Enumerable.Empty<string>())
+                    .Where(guid => !string.IsNullOrEmpty(guid))
+                    .Distinct(StringComparer.Ordinal)
+                    .Select(guid => Resolve(guid, scope))
+                    .OrderBy(scene => scene.Path, StringComparer.Ordinal)
+                    .ThenBy(scene => scene.UnityGuid, StringComparer.Ordinal)
+                    .ToArray();
+                return new SceneCatalogSnapshot(++revision, Array.AsReadOnly(scenes));
+            }
+        }
+
         public static bool IsValidFolder(string folder)
         {
             return !string.IsNullOrEmpty(folder)
@@ -39,27 +41,26 @@ namespace DA2.AdventureFramework.Editor
 
         public static IReadOnlyList<SceneInfo> List(string folder)
         {
-            return AssetDatabase.FindAssets("t:Scene", new[] { folder })
-                .Distinct()
-                .Select(guid => Resolve(guid, folder))
-                .Where(scene => scene.Status == SceneStatus.Available)
-                .OrderBy(scene => scene.Path, StringComparer.Ordinal)
-                .ToArray();
+            return Reader.Read(folder, null).Scenes.Where(scene => scene.ScopeStatus == SceneStatus.Available).ToArray();
         }
 
         public static SceneInfo Resolve(string guid, string folder)
         {
-            string path = AssetDatabase.GUIDToAssetPath(guid);
+            string path = string.IsNullOrEmpty(guid) ? string.Empty : AssetDatabase.GUIDToAssetPath(guid);
             if (!string.Equals(Path.GetExtension(path), ".unity", StringComparison.OrdinalIgnoreCase)
+                || !string.Equals(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets), guid, StringComparison.Ordinal)
                 || !AssetDatabase.LoadAssetAtPath<SceneAsset>(path))
             {
-                return new SceneInfo(guid, string.Empty, SceneStatus.Missing);
+                return new SceneInfo(guid, string.Empty, SceneStatus.Missing, SceneOpenStatus.Unloaded);
             }
 
-            SceneStatus status = path.StartsWith(folder + "/", StringComparison.Ordinal)
+            SceneStatus status = !string.IsNullOrEmpty(folder) && path.StartsWith(folder + "/", StringComparison.Ordinal)
                 ? SceneStatus.Available
                 : SceneStatus.OutsideScope;
-            return new SceneInfo(guid, path, status);
+            Scene scene = SceneManager.GetSceneByPath(path);
+            var open = scene.IsValid() && scene.isLoaded && !EditorSceneManager.IsPreviewScene(scene)
+                && PrefabStageUtility.GetCurrentPrefabStage()?.scene != scene;
+            return new SceneInfo(guid, path, status, open ? SceneOpenStatus.Loaded : SceneOpenStatus.Unloaded);
         }
     }
 

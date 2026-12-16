@@ -1,4 +1,5 @@
 {
   "name": "DA2.AdventureFramework.Runtime",
-  "rootNamespace": "DA2.AdventureFramework"
+  "rootNamespace": "DA2.AdventureFramework",
+  "references": ["Unity.InputSystem"]
 }
