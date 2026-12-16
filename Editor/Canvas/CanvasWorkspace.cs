@@ -1,5 +1,8 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
+using System.Security.Cryptography;
+using System.Text;
 using UnityEditor;
 using UnityEngine;
 
@@ -11,17 +14,25 @@ namespace DA2.AdventureFramework.Editor
         internal const string WorkspacePath = WorkspaceFolder + "/CanvasWorkspace.asset";
 
         [SerializeField] private string workspaceId;
-        [SerializeField] private int schemaVersion = 1;
+        internal const int CurrentSchemaVersion = 2;
+        [SerializeField] private int schemaVersion = CurrentSchemaVersion;
         [SerializeField] private GameConfig gameRef;
         [SerializeField] private string folderGuid;
         [SerializeField] private List<SceneNode> nodes = new();
         [SerializeField] private List<ObjectNodeLayout> objectLayouts = new();
+
+        [SerializeField] private List<string> hiddenSceneGuids = new();
+        [SerializeField] private List<CanvasEdge> presentationEdges = new();
 
         public string WorkspaceId => workspaceId;
         public int SchemaVersion => schemaVersion;
         public GameConfig Game => gameRef;
         public string Folder => folderGuid == "Assets" ? "Assets" : AssetDatabase.GUIDToAssetPath(folderGuid);
         public IReadOnlyList<SceneNode> Nodes => nodes;
+        public IReadOnlyList<string> HiddenSceneGuids => hiddenSceneGuids;
+        public IReadOnlyList<CanvasEdge> PresentationEdges => presentationEdges;
+        public IEnumerable<ObjectNodeLayout> ObjectLayouts => objectLayouts;
+        public string SceneScope => Folder;
 
         public static CanvasWorkspace LoadOrCreate()
         {
@@ -46,6 +57,7 @@ namespace DA2.AdventureFramework.Editor
         internal void Initialize(GameConfig game, string folder)
         {
             workspaceId = Guid.NewGuid().ToString("N");
+            schemaVersion = CurrentSchemaVersion;
             gameRef = game;
             SetFolder(folder);
         }
@@ -60,29 +72,152 @@ namespace DA2.AdventureFramework.Editor
             return nodes.Find(node => node.SceneGuid == guid);
         }
 
-        public void Reconcile(string folder, string placedGuid = null, Vector2 placement = default)
+        internal bool Upgrade(IEnumerable<string> formerlyExpanded = null)
         {
-            var existing = new HashSet<string>(StringComparer.Ordinal);
+            if (schemaVersion > CurrentSchemaVersion)
+                throw new InvalidOperationException("This workspace requires a newer Adventure Framework.");
+            bool needsId = string.IsNullOrEmpty(workspaceId);
+            bool changed = needsId;
+            if (needsId)
+                workspaceId = Guid.NewGuid().ToString("N");
+            if (schemaVersion < CurrentSchemaVersion || needsId)
+            {
+                foreach (var node in nodes)
+                    if (formerlyExpanded?.Contains(node.SceneGuid) == true)
+                        node.SetCollapsed(false);
+                schemaVersion = CurrentSchemaVersion;
+                changed = true;
+            }
+            if (changed)
+                Save();
+            return changed;
+        }
+
+        public void Reconcile(string folder, string placedGuid = null, Vector2 placement = default) =>
+            Reconcile(SceneCatalog.Reader, folder, placedGuid, placement);
+
+        internal void Reconcile(ISceneCatalog catalog, string folder, string placedGuid = null, Vector2 placement = default)
+        {
+            var existing = nodes.GroupBy(node => node.SceneGuid, StringComparer.Ordinal)
+                .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
             bool changed = false;
 
-            foreach (var node in nodes)
+            foreach (var scene in catalog.Read(folder, existing.Keys).Scenes)
             {
-                existing.Add(node.SceneGuid);
-                SceneInfo scene = SceneCatalog.Resolve(node.SceneGuid, folder);
-                changed |= node.Update(scene);
-            }
-
-            foreach (var scene in SceneCatalog.List(folder))
-            {
-                if (!existing.Add(scene.Guid))
-                    continue;
-
-                nodes.Add(new SceneNode(scene, scene.Guid == placedGuid ? placement : FindFreePosition()));
-                changed = true;
+                if (existing.TryGetValue(scene.UnityGuid, out var node))
+                    changed |= node.Update(scene);
+                else if (scene.ScopeStatus == SceneStatus.Available)
+                {
+                    nodes.Add(new SceneNode(scene, scene.UnityGuid == placedGuid ? placement : FindFreePosition()));
+                    changed = true;
+                }
             }
 
             if (changed)
                 Save();
+        }
+
+        internal bool IsHidden(string guid) => hiddenSceneGuids.Contains(guid);
+
+        internal void SetHidden(string guid, bool hidden)
+        {
+            if (Find(guid) == null || IsHidden(guid) == hidden)
+                return;
+            Undo.RecordObject(this, hidden ? "Hide Scene Node" : "Show Scene Node");
+            if (hidden)
+                hiddenSceneGuids.Add(guid);
+            else
+                hiddenSceneGuids.Remove(guid);
+            Save();
+        }
+
+        internal void SetCollapsed(SceneNode node, bool collapsed)
+        {
+            if (node.Collapsed == collapsed)
+                return;
+            Undo.RecordObject(this, collapsed ? "Collapse Scene Group" : "Expand Scene Group");
+            node.SetCollapsed(collapsed);
+            Save();
+        }
+
+        internal bool CommitLayouts(IReadOnlyList<CanvasLayoutChange> changes)
+        {
+            if (changes.Any(change => !IsValid(change.Layout)))
+                throw new InvalidOperationException("Canvas bounds must be finite and at least 120 × 64.");
+            var edits = changes.Where(HasLayoutChange).ToArray();
+            if (edits.Length == 0)
+                return false;
+
+            Undo.IncrementCurrentGroup();
+            Undo.RegisterCompleteObjectUndo(this, edits.Length == 1 ? "Change Canvas Node Layout" : "Move Canvas Nodes");
+            foreach (var edit in edits)
+            {
+                if (edit.Node is SceneNode scene)
+                {
+                    if (edit.ExpandedResize)
+                        scene.SetExpandedSize(edit.Layout.size);
+                    else
+                        scene.Layout = edit.Layout;
+                }
+                else if (edit.Node is ObjectGraphNode child)
+                    SetObjectLayout(child.SceneGuid, child.LayoutId, edit.Layout);
+            }
+            Save();
+            Undo.IncrementCurrentGroup();
+            return true;
+        }
+
+        private static bool IsValid(Rect layout) => float.IsFinite(layout.x) && float.IsFinite(layout.y)
+            && float.IsFinite(layout.width) && float.IsFinite(layout.height) && layout.width >= 120f && layout.height >= 64f;
+
+        private bool HasLayoutChange(CanvasLayoutChange change)
+        {
+            if (change.Node is SceneNode scene && nodes.Contains(scene))
+                return change.ExpandedResize ? scene.ExpandedSize != change.Layout.size : scene.Layout != change.Layout;
+            return change.Node is ObjectGraphNode child && child.CanEditLayout && child.Layout != change.Layout;
+        }
+
+        internal CanvasEdge ConnectPresentation(ICanvasNode from, ICanvasNode to)
+        {
+            if (string.IsNullOrEmpty(from?.NodeId) || string.IsNullOrEmpty(to?.NodeId) || from.NodeId == to.NodeId)
+                throw new InvalidOperationException("Choose two different scene or saved object nodes.");
+            var source = new CanvasPortRef(from.NodeId, CanvasPortKey.Out);
+            var target = new CanvasPortRef(to.NodeId, CanvasPortKey.In);
+            var existing = presentationEdges.Find(edge => edge.From.Equals(source) && edge.To.Equals(target));
+            if (existing != null)
+                return existing;
+
+            Undo.RegisterCompleteObjectUndo(this, "Connect Presentation Edge");
+            KeepEndpoint(from);
+            KeepEndpoint(to);
+            var edge = new CanvasEdge(Guid.NewGuid().ToString("N"), source, target, CanvasEdgeKind.Presentation);
+            presentationEdges.Add(edge);
+            Save();
+            return edge;
+        }
+
+        private void KeepEndpoint(ICanvasNode node)
+        {
+            if (node is ObjectGraphNode child)
+                SetObjectLayout(child.SceneGuid, child.LayoutId, child.Layout).SetTitle(child.Title);
+        }
+
+        internal void RemovePresentationEdge(CanvasEdge edge)
+        {
+            if (!presentationEdges.Contains(edge))
+                return;
+            Undo.RegisterCompleteObjectUndo(this, "Remove Presentation Edge");
+            presentationEdges.Remove(edge);
+            Save();
+        }
+
+        internal static string ObjectNodeId(string sceneGuid, string subjectKey)
+        {
+            if (string.IsNullOrEmpty(subjectKey))
+                return null;
+            using var algorithm = SHA256.Create();
+            var hash = algorithm.ComputeHash(Encoding.UTF8.GetBytes(sceneGuid + "\n" + subjectKey));
+            return new Guid(hash.AsSpan(0, 16)).ToString("N");
         }
 
         public void CommitLayout(SceneNode node, Rect layout)
@@ -109,11 +244,21 @@ namespace DA2.AdventureFramework.Editor
                 return;
 
             Undo.RecordObject(this, "Change Object Node Layout");
+            SetObjectLayout(sceneGuid, instanceId, layout);
+            Save();
+        }
+
+        private ObjectNodeLayout SetObjectLayout(string sceneGuid, string instanceId, Rect layout)
+        {
+            var entry = objectLayouts.Find(item => item.Matches(sceneGuid, instanceId));
             if (entry == null)
-                objectLayouts.Add(new ObjectNodeLayout(sceneGuid, instanceId, layout));
+            {
+                entry = new ObjectNodeLayout(sceneGuid, instanceId, layout);
+                objectLayouts.Add(entry);
+            }
             else
                 entry.Layout = layout;
-            Save();
+            return entry;
         }
 
         public void ForgetDeletedScene(string guid)
@@ -123,6 +268,7 @@ namespace DA2.AdventureFramework.Editor
                 return;
 
             nodes.Remove(node);
+            hiddenSceneGuids.Remove(guid);
             Save();
         }
 
@@ -153,7 +299,15 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private string sceneGuid;
         [SerializeField] private string instanceId;
         [SerializeField] private Rect layout;
+        [SerializeField] private string displayTitle;
 
+        public string SceneGuid => sceneGuid;
+        public string SubjectKey => instanceId;
+        public string DisplayTitle => string.IsNullOrEmpty(displayTitle)
+            ? (instanceId ?? string.Empty)[..Mathf.Min(8, instanceId?.Length ?? 0)] : displayTitle;
+        internal void SetTitle(string value) => displayTitle = value;
+        public string NodeId => CanvasWorkspace.ObjectNodeId(sceneGuid, instanceId);
+        public CanvasNodeKind Kind => CanvasNodeKind.Object;
         public Rect Layout { get => layout; set => layout = value; }
 
         public ObjectNodeLayout(string sceneGuid, string instanceId, Rect layout)
@@ -176,6 +330,8 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private string assetPath;
         [SerializeField] private Rect layout;
         [SerializeField] private SceneStatus status;
+        [SerializeField] private Vector2 expandedSize;
+        [SerializeField] private bool expanded;
 
         public string ViewKey => sceneGuid;
         public string Subtitle => CanvasViewport.StatusText(status);
@@ -183,6 +339,13 @@ namespace DA2.AdventureFramework.Editor
         public bool HasWarning => status != SceneStatus.Available;
         public bool CanEditLayout => true;
         public string NodeId => nodeId;
+        public CanvasNodeKind Kind => CanvasNodeKind.Scene;
+        public string SubjectKey => sceneGuid;
+        public string ParentNodeId => null;
+        public bool Collapsed => !expanded;
+        public Vector2 ExpandedSize => expandedSize;
+        internal void SetCollapsed(bool value) => expanded = !value;
+        internal void SetExpandedSize(Vector2 size) => expandedSize = size;
         public string SceneGuid => sceneGuid;
         public string AssetPath => assetPath;
         public string Title => System.IO.Path.GetFileNameWithoutExtension(assetPath);

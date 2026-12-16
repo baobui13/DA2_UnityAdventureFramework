@@ -1,0 +1,383 @@
+using System;
+using System.Collections;
+using System.Collections.Generic;
+using System.Linq;
+using System.Reflection;
+using NUnit.Framework;
+using UnityEditor;
+using UnityEngine;
+using UnityEngine.TestTools;
+using UnityEngine.UIElements;
+using Object = UnityEngine.Object;
+
+namespace DA2.AdventureFramework.Editor.Tests.Canvas
+{
+    public sealed class CanvasAcceptanceTests
+    {
+        private const string Kitchen = "fixture-kitchen";
+        private const string Garden = "fixture-garden";
+        private const string Hall = "fixture-hall";
+        private string folder;
+        private CanvasWorkspace workspace;
+        private AdventureCanvasWindow window;
+        private CanvasDockAnchor dockAnchor;
+
+        [SetUp]
+        public void Prepare()
+        {
+            string name = "DA2CanvasAcceptance_" + Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets", name);
+            folder = "Assets/" + name;
+            workspace = ScriptableObject.CreateInstance<CanvasWorkspace>();
+            workspace.SetFolder("Assets");
+            AssetDatabase.CreateAsset(workspace, folder + "/Workspace.asset");
+            workspace.Upgrade();
+        }
+
+        [TearDown]
+        public void Cleanup()
+        {
+            if (window)
+                window.Close();
+            if (dockAnchor)
+                dockAnchor.Close();
+            if (workspace)
+            {
+                Undo.ClearUndo(workspace);
+                var key = $"DA2.AdventureWorkspace.{Application.dataPath}.{AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(workspace))}.View";
+                foreach (var suffix in new[] { ".X", ".Y", ".Zoom", ".Snap" })
+                    EditorPrefs.DeleteKey(key + suffix);
+            }
+            AssetDatabase.DeleteAsset(folder);
+        }
+
+        [Test]
+        public void PointerCenteredZoomAndPanInvertTheViewportTransform()
+        {
+            var viewport = new CanvasViewport();
+            var pan = new Vector2(42f, -28f);
+            var cursor = new Vector2(113f, 204f);
+            viewport.SetView(pan, 1f);
+            var anchor = viewport.ViewToGraph(cursor);
+            viewport.ZoomAt(cursor, 1.75f);
+            Assert.That(Vector2.Distance(viewport.ViewToGraph(cursor), anchor), Is.LessThan(0.001f));
+            Assert.That(Vector2.Distance(viewport.GraphToView(anchor), cursor), Is.LessThan(0.001f));
+            viewport.SetView(pan, 100f);
+            Assert.That(viewport.GraphToView(Vector2.one), Is.EqualTo(pan + Vector2.one * CanvasViewport.MaximumZoom));
+        }
+
+        [Test]
+        public void WorkspaceReopensWithIndependentGroupSizeChildLayoutAndPresentationEdges()
+        {
+            var source = new FakeSceneCatalog();
+            workspace.Reconcile(source, "Assets");
+            var kitchen = workspace.Find(Kitchen);
+            var garden = workspace.Find(Garden);
+            var hall = workspace.Find(Hall);
+            var childLayout = new Rect(-40, -12, 180, 78);
+            workspace.CommitObjectLayout(Kitchen, "key", childLayout);
+            workspace.CommitObjectLayout(Kitchen, "door", new Rect(150, 22, 180, 78));
+            var child = new FixtureChild(workspace.ObjectLayouts.First(), kitchen.NodeId);
+            var door = new FixtureChild(workspace.ObjectLayouts.Last(), kitchen.NodeId);
+            var gardenLink = workspace.ConnectPresentation(child, garden);
+            var hallLink = workspace.ConnectPresentation(door, hall);
+            var internalLink = workspace.ConnectPresentation(child, door);
+            Assert.That(workspace.ConnectPresentation(child, garden).EdgeId, Is.EqualTo(gardenLink.EdgeId));
+            Assert.Throws<InvalidOperationException>(() => workspace.ConnectPresentation(child, child));
+            Assert.That(gardenLink.From.PortKey, Is.EqualTo(CanvasPortKey.Out));
+            Assert.That(gardenLink.To.PortKey, Is.EqualTo(CanvasPortKey.In));
+
+            workspace.SetCollapsed(kitchen, false);
+            var originalSize = kitchen.Layout.size;
+            var groupPosition = new Vector2(480, 56);
+            workspace.CommitLayouts(new[] { new CanvasLayoutChange(kitchen, new Rect(groupPosition, originalSize)) });
+            workspace.CommitLayouts(new[] { new CanvasLayoutChange(kitchen,
+                new Rect(groupPosition, new Vector2(640, 370)), true) });
+            workspace.SetCollapsed(kitchen, true);
+            workspace.SetHidden(Garden, true);
+
+            var id = workspace.WorkspaceId;
+            var kitchenId = kitchen.NodeId;
+            var childId = child.NodeId;
+            var path = AssetDatabase.GetAssetPath(workspace);
+            Undo.ClearUndo(workspace);
+            Resources.UnloadAsset(workspace);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            workspace = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(path);
+            workspace.Reconcile(source, "Assets");
+
+            Assert.That(workspace.WorkspaceId, Is.EqualTo(id));
+            Assert.That(workspace.SchemaVersion, Is.EqualTo(CanvasWorkspace.CurrentSchemaVersion));
+            Assert.That(workspace.Find(Kitchen).NodeId, Is.EqualTo(kitchenId));
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(new Rect(groupPosition, originalSize)));
+            Assert.That(workspace.Find(Kitchen).ExpandedSize, Is.EqualTo(new Vector2(640, 370)));
+            Assert.That(workspace.Find(Kitchen).Collapsed, Is.True);
+            Assert.That(workspace.HiddenSceneGuids, Does.Contain(Garden));
+            Assert.That(workspace.TryGetObjectLayout(Kitchen, "key", out var layout) && layout == childLayout, Is.True);
+            Assert.That(workspace.ObjectLayouts.First().NodeId, Is.EqualTo(childId));
+            Assert.That(workspace.PresentationEdges.Select(edge => edge.EdgeId), Is.EquivalentTo(
+                new[] { gardenLink.EdgeId, hallLink.EdgeId, internalLink.EdgeId }));
+
+            workspace.SetHidden(Garden, false);
+            var viewport = new CanvasViewport();
+            var proxies = workspace.ObjectLayouts.ToDictionary(layoutItem => layoutItem.NodeId, _ => kitchenId);
+            var groups = new Dictionary<string, IReadOnlyList<ICanvasNode>>();
+            viewport.SetNodes(workspace.Nodes, null, groups, _ => { }, workspace.PresentationEdges, proxies);
+            Assert.That(viewport.EdgesAtProxy(kitchenId, CanvasPortKey.Out).Select(edge => edge.EdgeId),
+                Is.EquivalentTo(new[] { gardenLink.EdgeId, hallLink.EdgeId }));
+            Assert.That(viewport.EdgeVisuals.Select(item => item.Edge.EdgeId), Does.Not.Contain(internalLink.EdgeId));
+            viewport.SetNodes(workspace.Nodes.Where(node => node.SceneGuid != Garden).ToArray(), null, groups, _ => { },
+                workspace.PresentationEdges, proxies);
+            var stub = viewport.EdgeVisuals.Single(item => item.Edge.EdgeId == gardenLink.EdgeId);
+            Assert.That(stub.MissingTo, Is.True);
+            Assert.That(stub.MissingFrom, Is.False);
+            Assert.That(viewport.PickEdge(stub.Point(0.6f)), Is.EqualTo(stub.Edge.EdgeId));
+
+            workspace.SetCollapsed(workspace.Find(Kitchen), false);
+            groups[Kitchen] = workspace.ObjectLayouts.Select(item => (ICanvasNode)new FixtureChild(item, kitchenId)).ToArray();
+            viewport.SetNodes(workspace.Nodes, null, groups, _ => { }, workspace.PresentationEdges,
+                new Dictionary<string, string>());
+            Assert.That(viewport.EdgeVisuals.Select(item => item.Edge.EdgeId), Does.Contain(internalLink.EdgeId));
+        }
+
+        [Test]
+        public void LegacyUpgradeKeepsSceneAndObjectLayout()
+        {
+            var source = new FakeSceneCatalog();
+            workspace.Reconcile(source, "Assets");
+            var node = workspace.Find(Kitchen);
+            var nodeId = node.NodeId;
+            var rect = node.Layout;
+            var child = new Rect(-25, 37, 236, 112);
+            workspace.CommitObjectLayout(Kitchen, "Legacy", child);
+            var serialized = new SerializedObject(workspace);
+            serialized.FindProperty("schemaVersion").intValue = 1;
+            serialized.FindProperty("workspaceId").stringValue = string.Empty;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+
+            Assert.That(workspace.Upgrade(new[] { Kitchen }), Is.True);
+            Assert.That(workspace.WorkspaceId, Is.Not.Empty);
+            Assert.That(node.NodeId, Is.EqualTo(nodeId));
+            Assert.That(node.Layout, Is.EqualTo(rect));
+            Assert.That(node.Collapsed, Is.False);
+            Assert.That(workspace.TryGetObjectLayout(Kitchen, "Legacy", out var restored) && restored == child, Is.True);
+        }
+
+        [UnityTest, Explicit("Run this graphics case in its own Editor invocation.")]
+        public IEnumerator CanvasWindowRoutesGesturesAndCommitsThreeNodesAsOneUndo()
+        {
+            RequireGraphics();
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, new FakeSceneCatalog());
+            window.position = new Rect(40, 40, 950, 590);
+            window.Show();
+            yield return null;
+            yield return null;
+
+            var viewport = window.rootVisualElement.Q<CanvasViewport>();
+            Assert.That(viewport.panel, Is.Not.Null);
+            viewport.SetView(Vector2.zero, 1f);
+            var cursor = viewport.worldBound.min + new Vector2(12, 18);
+            var panDelta = new Vector2(24f, 20f);
+            Send(viewport, EventType.MouseDown, cursor, button: 2);
+            Send(viewport, EventType.MouseDrag, cursor + panDelta, button: 2);
+            Send(viewport, EventType.MouseUp, cursor + panDelta, button: 2);
+            Assert.That(viewport.GraphToView(Vector2.zero), Is.EqualTo(panDelta));
+            window.CreateGUI();
+            viewport = window.rootVisualElement.Q<CanvasViewport>();
+            Assert.That(viewport.GraphToView(Vector2.zero), Is.EqualTo(panDelta));
+            viewport.SetView(Vector2.zero, 1f);
+            yield return null;
+            var parent = viewport.parent;
+            var original = workspace.Nodes.ToDictionary(node => node.ViewKey, node => node.Layout);
+            var keys = new[] { Kitchen, Garden, Hall };
+
+            void Down(string key, bool shift)
+            {
+                var title = viewport.Query<VisualElement>(name: "node-title").ToList().Single(element =>
+                    (element.parent.parent.userData as ICanvasNode)?.ViewKey == key);
+                var position = title.worldBound.center;
+                Send(title, EventType.MouseDown, position, shift);
+            }
+
+            Down(Kitchen, false);
+            Send(viewport, EventType.MouseUp, viewport.worldBound.center);
+            Down(Garden, true);
+            Down(Hall, true);
+            Assert.That(viewport.Selection, Is.EquivalentTo(keys));
+
+            Down(Kitchen, false);
+            Assert.That(viewport.IsGesturing, Is.True);
+            var titlePoint = viewport.Query<VisualElement>(name: "node-title").ToList().Single(element =>
+                (element.parent.parent.userData as ICanvasNode)?.ViewKey == Kitchen).worldBound.center;
+            Vector2 delta = new(35f, 26f);
+            Send(viewport, EventType.MouseDrag, titlePoint + delta);
+            Assert.That(workspace.Nodes.All(node => node.Layout == original[node.ViewKey]), Is.True);
+            Send(viewport, EventType.MouseUp, titlePoint + delta);
+            Assert.That(viewport.IsGesturing, Is.False);
+            Assert.That(workspace.Nodes.All(node => node.Layout.position == original[node.ViewKey].position + delta), Is.True);
+            Undo.PerformUndo();
+            Assert.That(workspace.Nodes.All(node => node.Layout == original[node.ViewKey]), Is.True);
+
+            Down(Kitchen, false);
+            Send(viewport, EventType.MouseDrag, titlePoint + delta);
+            using (var escape = KeyDownEvent.GetPooled('\0', KeyCode.Escape, EventModifiers.None))
+            {
+                escape.target = viewport;
+                viewport.SendEvent(escape);
+            }
+            Assert.That(viewport.IsGesturing, Is.False);
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original[Kitchen]));
+
+            Down(Kitchen, false);
+            Send(viewport, EventType.MouseDrag, titlePoint + delta);
+            viewport.ReleasePointer(PointerId.mousePointerId);
+            Send(viewport, EventType.MouseMove, titlePoint + delta);
+            Assert.That(viewport.IsGesturing, Is.False, "Unexpected release must cancel the preview.");
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original[Kitchen]));
+
+            Down(Kitchen, false);
+            Send(viewport, EventType.MouseDrag, titlePoint + delta);
+            viewport.RemoveFromHierarchy();
+            Assert.That(viewport.IsGesturing, Is.False);
+            parent.Insert(0, viewport);
+            yield return null;
+            Assert.That(viewport.panel, Is.Not.Null);
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original[Kitchen]));
+        }
+
+        [UnityTest, Explicit("Run this graphics case in its own Editor invocation.")]
+        public IEnumerator SelectingCollapsedProxyListsAndSelectsIndividualEdges()
+        {
+            RequireGraphics();
+            var catalog = new FakeSceneCatalog();
+            workspace.Reconcile(catalog, "Assets");
+            var kitchen = workspace.Find(Kitchen);
+            workspace.CommitObjectLayout(Kitchen, "Door", new Rect(40, 40, 180, 80));
+            workspace.CommitObjectLayout(Kitchen, "Key", new Rect(50, 140, 180, 80));
+            var endpoints = workspace.ObjectLayouts.Select(layout => new FixtureChild(layout, kitchen.NodeId)).ToArray();
+            var first = workspace.ConnectPresentation(endpoints[0], workspace.Find(Garden));
+            var second = workspace.ConnectPresentation(endpoints[1], workspace.Find(Hall));
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, catalog);
+            window.Show();
+            yield return null;
+            yield return null;
+
+            var root = window.rootVisualElement;
+            var proxy = root.Q<Button>($"proxy-{kitchen.NodeId}-Out");
+            Assert.That(proxy, Is.Not.Null);
+            Assert.That(proxy.text, Is.EqualTo("Out 2"));
+            Submit(proxy);
+            var firstChoice = root.Q<Button>("edge-" + first.EdgeId);
+            Assert.That(firstChoice, Is.Not.Null);
+            Submit(firstChoice);
+            Assert.That(root.Q<Button>("edge-" + first.EdgeId).ClassListContains("adventure-edge-selected"), Is.True);
+            Submit(root.Q<Button>("edge-" + second.EdgeId));
+            Assert.That(root.Q<Button>("edge-" + second.EdgeId).ClassListContains("adventure-edge-selected"), Is.True);
+            Assert.That(root.Q<Button>("edge-" + first.EdgeId).ClassListContains("adventure-edge-selected"), Is.False);
+        }
+
+        [UnityTest, Explicit("Run native dock/undock in a separate Editor invocation.")]
+        public IEnumerator DockedWindowUndocksWithoutCommittingItsActiveDrag()
+        {
+            RequireGraphics();
+            dockAnchor = EditorWindow.CreateWindow<CanvasDockAnchor>();
+            window = EditorWindow.CreateWindow<AdventureCanvasWindow>("Canvas Dock Fixture", typeof(CanvasDockAnchor));
+            window.CreateGUI();
+            Assert.That(window.rootVisualElement.Query<Button>().ToList().Any(button => button.text == "Game Setup"), Is.True);
+            window.Bind(workspace, new FakeSceneCatalog());
+            yield return null;
+            yield return null;
+            Assert.That(window.docked, Is.True);
+            var viewport = window.rootVisualElement.Q<CanvasViewport>();
+            var node = workspace.Find(Kitchen);
+            var original = node.Layout;
+            var title = viewport.Query<VisualElement>(name: "node-title").ToList().Single(element =>
+                (element.parent.parent.userData as ICanvasNode)?.ViewKey == Kitchen);
+            Send(title, EventType.MouseDown, title.worldBound.center);
+            Send(viewport, EventType.MouseDrag, title.worldBound.center + new Vector2(25f, 20f));
+            Assert.That(viewport.IsGesturing, Is.True);
+
+            // Drive the same DockArea removal Unity uses for dragging a tab out, without OS mouse automation.
+            var field = typeof(EditorWindow).GetField("m_Parent", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(field, Is.Not.Null);
+            var dock = field.GetValue(window);
+            var removeTab = dock.GetType().GetMethod("RemoveTab", new[] { typeof(EditorWindow) });
+            Assert.That(removeTab, Is.Not.Null);
+            removeTab.Invoke(dock, new object[] { window });
+            window.Show();
+            yield return null;
+            yield return null;
+
+            Assert.That(window.docked, Is.False);
+            Assert.That(window.rootVisualElement.Q<CanvasViewport>().panel, Is.Not.Null);
+            Assert.That(viewport.IsGesturing, Is.False);
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original));
+            window.Close();
+            yield return null;
+            dockAnchor.Close();
+            yield return null;
+        }
+
+        private static void RequireGraphics()
+        {
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)
+                Assert.Ignore("Run without -nographics to exercise an attached EditorWindow and pointer capture.");
+        }
+
+        private static void Submit(Button button)
+        {
+            using var evt = NavigationSubmitEvent.GetPooled();
+            evt.target = button;
+            button.SendEvent(evt);
+        }
+
+        private static void Send(VisualElement target, EventType type, Vector2 position, bool shift = false, int button = 0)
+        {
+            var mouse = new Event { type = type, mousePosition = position, button = button,
+                modifiers = shift ? EventModifiers.Shift : EventModifiers.None };
+            using EventBase evt = type switch
+            {
+                EventType.MouseDown => PointerDownEvent.GetPooled(mouse),
+                EventType.MouseUp => PointerUpEvent.GetPooled(mouse),
+                _ => PointerMoveEvent.GetPooled(mouse)
+            };
+            evt.target = target;
+            target.SendEvent(evt);
+        }
+
+        private sealed class FixtureChild : ICanvasNode
+        {
+            private readonly ObjectNodeLayout saved;
+            public FixtureChild(ObjectNodeLayout saved, string parent) { this.saved = saved; ParentNodeId = parent; }
+            public string ViewKey => saved.NodeId;
+            public string NodeId => saved.NodeId;
+            public string SubjectKey => saved.SubjectKey;
+            public string ParentNodeId { get; }
+            public CanvasNodeKind Kind => CanvasNodeKind.Object;
+            public string Title => saved.SubjectKey;
+            public string Subtitle => "Fixture Object";
+            public string Tooltip => Title;
+            public bool HasWarning => false;
+            public bool CanEditLayout => true;
+            public Rect Layout => saved.Layout;
+        }
+
+        private sealed class FakeSceneCatalog : ISceneCatalog
+        {
+            private readonly SceneInfo[] scenes =
+            {
+                new(Kitchen, "Assets/Kitchen.unity", SceneStatus.Available, SceneOpenStatus.Unloaded),
+                new(Garden, "Assets/Garden.unity", SceneStatus.Available, SceneOpenStatus.Unloaded),
+                new(Hall, "Assets/Hall.unity", SceneStatus.Available, SceneOpenStatus.Unloaded)
+            };
+
+            public SceneInfo Resolve(string unityGuid, string scope) => scenes.Single(scene => scene.UnityGuid == unityGuid);
+            public SceneCatalogSnapshot Read(string scope, IEnumerable<string> includeGuids) => new(1, scenes);
+        }
+    }
+    internal sealed class CanvasDockAnchor : EditorWindow
+    {
+    }
+}

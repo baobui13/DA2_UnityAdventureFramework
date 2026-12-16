@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -8,6 +9,10 @@ namespace DA2.AdventureFramework.Editor
     internal interface ICanvasNode
     {
         string ViewKey { get; }
+        string NodeId { get; }
+        string SubjectKey { get; }
+        string ParentNodeId { get; }
+        CanvasNodeKind Kind { get; }
         string Title { get; }
         string Subtitle { get; }
         string Tooltip { get; }
@@ -16,34 +21,80 @@ namespace DA2.AdventureFramework.Editor
         Rect Layout { get; }
     }
 
+    internal readonly struct CanvasLayoutChange
+    {
+        public ICanvasNode Node { get; }
+        public Rect Layout { get; }
+        public bool ExpandedResize { get; }
+
+        public CanvasLayoutChange(ICanvasNode node, Rect layout, bool expandedResize = false)
+        {
+            Node = node;
+            Layout = layout;
+            ExpandedResize = expandedResize;
+        }
+    }
+
     internal sealed class CanvasViewport : VisualElement
     {
-        private const float MinimumZoom = 0.25f;
-        private const float MaximumZoom = 2.5f;
-        internal const float GridSpacing = 24f;
-        private static readonly Vector2 MinimumNodeSize = new(168, 96);
-        private static readonly Vector2 FrameInset = new(16, 72);
-        private static readonly Vector2 FramePadding = new(16, 16);
+        private enum Gesture { None, Pan, Move, Resize, Marquee }
+
+        private sealed class Card
+        {
+            public ICanvasNode Node;
+            public VisualElement Element;
+            public Card Parent;
+            public Rect Display;
+            public Rect Minimum;
+            public Vector2 Offset;
+            public bool Expanded;
+            public Rect World => Parent == null ? Display : new Rect(Display.position + Parent.Display.position, Display.size);
+        }
+
+        internal const float MinimumZoom = 0.25f;
+        internal const float MaximumZoom = 2f;
+        internal const float GridSpacing = 16f;
+        private static readonly Vector2 MinimumNodeSize = new(120, 64);
+        private static readonly Vector2 FrameInset = new(32, 96);
+        private static readonly Vector2 FramePadding = new(32, 32);
 
         private readonly VisualElement content = new();
-        private readonly Dictionary<string, VisualElement> cards = new();
-        private readonly Dictionary<string, Rect> frameBounds = new();
-        private Vector2 draggedOffset;
-        private Vector2 draggedFrameSize;
+        private readonly VisualElement edgeLayer = new();
+        private readonly VisualElement marquee = new();
+        private readonly Dictionary<string, Card> cards = new(StringComparer.Ordinal);
+        private readonly HashSet<string> selection = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, Rect> anchors = new(StringComparer.Ordinal);
+        private readonly List<CanvasEdgeVisual> visuals = new();
+        private readonly Dictionary<string, string> proxies = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, List<CanvasEdge>> proxyEdges = new(StringComparer.Ordinal);
+        private IReadOnlyList<CanvasEdge> edges = Array.Empty<CanvasEdge>();
+        private (Card card, Rect layout)[] moving = Array.Empty<(Card, Rect)>();
+        private CanvasLayoutChange[] preview = Array.Empty<CanvasLayoutChange>();
+        private string primary;
+        private string selectedEdge;
+        private Gesture gesture;
+        private int pointerId = -1;
+        private int button;
+        private Vector2 start;
+        private Vector2 initialPan;
+        private bool space;
+        private bool extendMarquee;
         private Vector2 pan;
         private float zoom = 1f;
-        private int pointerId = -1;
-        private Vector2 dragStart;
-        private Vector2 initialPan;
-        private ICanvasNode draggedNode;
-        private VisualElement draggedCard;
-        private Rect preview;
-        private bool resizing;
 
         internal event Action<string> SelectionChanged;
-        internal event Action<ICanvasNode, Rect> LayoutCommitted;
+        internal event Action<string> EdgeSelected;
+        internal event Action<IReadOnlyList<CanvasEdge>> ProxySelected;
+        internal event Action<string> NodeActivated;
+        internal event Action<IReadOnlyList<CanvasLayoutChange>> LayoutCommitted;
         internal event Action<DropdownMenu, ICanvasNode, Vector2> ContextMenuRequested;
         internal event Action<float> ZoomChanged;
+        internal event Action<Vector2, float> ViewCommitted;
+
+        internal bool Snap { get; set; }
+        internal bool IsGesturing => gesture != Gesture.None;
+        internal IReadOnlyList<CanvasEdgeVisual> EdgeVisuals => visuals;
+        internal IReadOnlyCollection<string> Selection => selection;
 
         public CanvasViewport()
         {
@@ -55,70 +106,87 @@ namespace DA2.AdventureFramework.Editor
             content.pickingMode = PickingMode.Ignore;
             content.style.transformOrigin = new TransformOrigin(0, 0, 0);
             Add(content);
+            edgeLayer.AddToClassList("adventure-content");
+            edgeLayer.pickingMode = PickingMode.Ignore;
+            edgeLayer.generateVisualContent += DrawEdges;
+            content.Add(edgeLayer);
+
+            marquee.AddToClassList("adventure-marquee");
+            marquee.pickingMode = PickingMode.Ignore;
+            marquee.style.display = DisplayStyle.None;
+            Add(marquee);
+
             RegisterCallback<ContextualMenuPopulateEvent>(PopulateContextMenu);
             RegisterCallback<PointerUpEvent>(OpenContextMenu, TrickleDown.TrickleDown);
-
-            RegisterCallback<PointerDownEvent>(evt =>
-            {
-                if (evt.button == 2 && BeginGesture(evt))
-                    return;
-
-                if (evt.button == 0 && ReferenceEquals(evt.target, this))
-                    SelectionChanged?.Invoke(null);
-            });
+            RegisterCallback<PointerDownEvent>(OnPointerDown, TrickleDown.TrickleDown);
             RegisterCallback<PointerMoveEvent>(OnPointerMove);
             RegisterCallback<PointerUpEvent>(OnPointerUp);
             RegisterCallback<PointerCaptureOutEvent>(evt =>
             {
-                if (evt.pointerId == pointerId)
+                if (evt.target == this && evt.pointerId == pointerId)
                     EndGesture(false);
             });
             RegisterCallback<WheelEvent>(OnWheel);
-            RegisterCallback<KeyDownEvent>(evt =>
+            RegisterCallback<KeyDownEvent>(OnKeyDown);
+            RegisterCallback<KeyUpEvent>(evt => { if (evt.keyCode == KeyCode.Space) space = false; });
+            RegisterCallback<FocusOutEvent>(evt =>
             {
-                if (evt.keyCode == KeyCode.Escape && pointerId >= 0)
-                {
-                    EndGesture(false);
-                    evt.StopPropagation();
-                }
+                if (evt.relatedTarget is not VisualElement next || (next != this && !Contains(next)))
+                    LoseFocus();
             });
+            RegisterCallback<DetachFromPanelEvent>(_ => LoseFocus());
         }
 
-        public void SetNodes(IReadOnlyList<SceneNode> nodes, string selection,
-            IReadOnlyDictionary<string, IReadOnlyList<ObjectGraphNode>> groups, Action<string> toggle)
+        public void SetNodes(IReadOnlyList<SceneNode> nodes, string selected,
+            IReadOnlyDictionary<string, IReadOnlyList<ICanvasNode>> groups, Action<string> toggle,
+            IReadOnlyList<CanvasEdge> projectedEdges, IReadOnlyDictionary<string, string> collapsedChildren)
         {
             CancelGesture();
-            content.Clear();
-            cards.Clear();
-            frameBounds.Clear();
+            foreach (var card in cards.Values)
+                if (card.Parent == null)
+                    card.Element.RemoveFromHierarchy();
 
-            // Draw group frames first so neighboring collapsed scenes remain accessible.
+            cards.Clear();
+            edges = projectedEdges;
+            proxies.Clear();
+            foreach (var pair in collapsedChildren)
+                proxies.Add(pair.Key, pair.Value);
+
             foreach (var scene in nodes)
             {
                 if (!groups.TryGetValue(scene.SceneGuid, out var children))
                     continue;
 
-                Rect bounds = GetFrameBounds(scene.Layout, children, out Vector2 offset);
-                var frame = AddCard(content, scene, bounds, Vector2.zero, false, toggle, true);
-                frameBounds.Add(scene.ViewKey, bounds);
+                Rect minimum = GetFrameBounds(scene.Layout, children, out Vector2 offset);
+                var bounds = new Rect(minimum.position, Vector2.Max(minimum.size, scene.ExpandedSize));
+                var frame = AddCard(null, scene, bounds, Vector2.zero, toggle, true);
+                frame.Minimum = minimum;
                 foreach (var child in children)
                 {
-                    Rect layout = child.Layout;
+                    var layout = child.Layout;
                     layout.position += offset;
-                    AddCard(frame, child, layout, offset, true, null, false);
+                    AddCard(frame, child, layout, offset, null, false);
                 }
             }
 
             foreach (var scene in nodes)
-            {
                 if (!groups.ContainsKey(scene.SceneGuid))
-                    AddCard(content, scene, scene.Layout, Vector2.zero, true, toggle, false);
-            }
+                    AddCard(null, scene, scene.Layout, Vector2.zero, toggle, false);
 
-            SetSelection(selection);
+            selection.IntersectWith(cards.Keys);
+            if (primary != selected && selected != null && cards.ContainsKey(selected))
+            {
+                selection.Clear();
+                selection.Add(selected);
+            }
+            primary = selected != null && selection.Contains(selected) ? selected : selection.FirstOrDefault();
+            DrawSelection();
+            RebuildEdges();
+            BuildProxyButtons();
+            edgeLayer.BringToFront();
         }
 
-        internal static Rect GetFrameBounds(Rect scene, IReadOnlyList<ObjectGraphNode> children, out Vector2 offset)
+        internal static Rect GetFrameBounds(Rect scene, IReadOnlyList<ICanvasNode> children, out Vector2 offset)
         {
             var minimum = Vector2.zero;
             var maximum = Vector2.zero;
@@ -133,251 +201,448 @@ namespace DA2.AdventureFramework.Editor
             return scene;
         }
 
-        private VisualElement AddCard(VisualElement parent, ICanvasNode node, Rect layout, Vector2 offset,
-            bool canResize, Action<string> toggle, bool expanded)
+        private Card AddCard(Card parent, ICanvasNode node, Rect rect, Vector2 offset, Action<string> toggle, bool expanded)
         {
-            var card = new VisualElement { userData = node };
-            card.AddToClassList("adventure-node");
-            card.EnableInClassList("adventure-scene-frame", expanded);
-            card.EnableInClassList("adventure-object-node", node is ObjectGraphNode);
-            ApplyLayout(card, layout);
+            var card = new Card
+            {
+                Node = node, Parent = parent, Offset = offset, Expanded = expanded,
+                Element = new VisualElement { userData = node, focusable = true }
+            };
+            var element = card.Element;
+            element.AddToClassList("adventure-node");
+            element.EnableInClassList("adventure-scene-frame", expanded);
+            element.EnableInClassList("adventure-object-node", node.Kind == CanvasNodeKind.Object);
+            ApplyLayout(card, rect);
 
             var header = new VisualElement();
             header.AddToClassList("adventure-node-header");
-            var title = new Label(node.Title) { tooltip = node.Tooltip };
+            var title = new Label(node.Title) { tooltip = node.Tooltip, name = "node-title" };
             title.AddToClassList("adventure-node-title");
-            title.RegisterCallback<PointerDownEvent>(evt =>
-                StartNodeGesture(evt, node, card, false, offset, expanded ? layout.size : Vector2.zero));
+            title.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, card, false));
             header.Add(title);
             if (toggle != null && !node.HasWarning)
             {
-                var button = new Button(() => toggle(node.ViewKey))
-                {
-                    text = expanded ? "−" : "+",
-                    tooltip = expanded ? "Collapse scene" : "Expand scene"
-                };
-                header.Add(button);
+                header.Add(new Button(() => toggle(node.ViewKey)) { text = expanded ? "−" : "+",
+                    tooltip = expanded ? "Collapse scene" : "Expand scene" });
             }
-            card.Add(header);
+            element.Add(header);
 
             var status = new Label(node.Subtitle);
             status.AddToClassList("adventure-node-status");
             status.EnableInClassList("adventure-warning", node.HasWarning);
-            card.Add(status);
+            element.Add(status);
 
-            if (canResize && node.CanEditLayout)
+            if (node.CanEditLayout)
             {
-                var resize = new VisualElement { tooltip = "Resize node" };
-                resize.AddToClassList("adventure-resize");
-                resize.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, node, card, true, offset, Vector2.zero));
-                card.Add(resize);
+                var grip = new VisualElement { tooltip = "Resize node", name = "node-resize" };
+                grip.AddToClassList("adventure-resize");
+                grip.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, card, true));
+                element.Add(grip);
             }
 
-            card.RegisterCallback<PointerDownEvent>(evt =>
+            element.RegisterCallback<PointerDownEvent>(evt =>
             {
-                if (evt.button == 0)
+                if (evt.button != 0)
+                    return;
+                ChooseNode(node.ViewKey, evt.shiftKey, false);
+                evt.StopPropagation();
+            });
+            element.RegisterCallback<KeyDownEvent>(evt =>
+            {
+                if (evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter && ReferenceEquals(evt.target, element))
                 {
-                    if (pointerId < 0)
-                        SelectionChanged?.Invoke(node.ViewKey);
+                    ChooseNode(node.ViewKey, false, false);
+                    NodeActivated?.Invoke(node.ViewKey);
                     evt.StopPropagation();
                 }
             });
-            parent.Add(card);
+            (parent?.Element ?? content).Add(element);
             cards.Add(node.ViewKey, card);
             return card;
         }
 
-        public void SetSelection(string guid)
+        public void SetSelection(string key)
         {
-            foreach (var entry in cards)
-                entry.Value.EnableInClassList("adventure-node-selected", entry.Key == guid);
+            selection.Clear();
+            if (key != null)
+                selection.Add(key);
+            primary = key;
+            DrawSelection();
         }
 
-        private void OpenContextMenu(PointerUpEvent evt)
+        internal void SetSelectedEdge(string id)
         {
-            if (evt.button != 1 || pointerId >= 0)
-                return;
-
-            panel.contextualMenuManager.DisplayMenu(evt, this);
-            evt.StopPropagation();
+            selectedEdge = id;
+            edgeLayer.MarkDirtyRepaint();
         }
 
-        private void PopulateContextMenu(ContextualMenuPopulateEvent evt)
+        private void ChooseNode(string key, bool extend, bool keepSelected)
         {
-            // The menu event targets the viewport. Pick the clicked element in panel coordinates.
-            ICanvasNode node = null;
-            for (var element = panel.Pick(evt.mousePosition); element != null && element != this; element = element.parent)
+            if (extend)
             {
-                if (element.userData is ICanvasNode sceneNode)
-                {
-                    node = sceneNode;
-                    break;
-                }
+                if (!selection.Add(key))
+                    selection.Remove(key);
+            }
+            else if (!keepSelected || !selection.Contains(key))
+            {
+                selection.Clear();
+                selection.Add(key);
             }
 
-            Vector2 position = (this.WorldToLocal(evt.mousePosition) - pan) / zoom;
-            ContextMenuRequested?.Invoke(evt.menu, node, position);
+            primary = selection.Contains(key) ? key : selection.FirstOrDefault();
+            SetSelectedEdge(null);
+            DrawSelection();
+            SelectionChanged?.Invoke(primary);
+        }
+
+        private void DrawSelection()
+        {
+            foreach (var entry in cards)
+                entry.Value.Element.EnableInClassList("adventure-node-selected", selection.Contains(entry.Key));
+        }
+
+        internal Vector2 ViewToGraph(Vector2 point) => (point - pan) / zoom;
+        internal Vector2 GraphToView(Vector2 point) => point * zoom + pan;
+
+        internal void SetView(Vector2 offset, float scale)
+        {
+            if (!float.IsFinite(offset.x) || !float.IsFinite(offset.y) || !float.IsFinite(scale))
+                return;
+            pan = offset;
+            zoom = Mathf.Clamp(scale, MinimumZoom, MaximumZoom);
+            UpdateTransform();
+        }
+
+        internal void ZoomAt(Vector2 cursor, float scale)
+        {
+            var anchor = ViewToGraph(cursor);
+            zoom = Mathf.Clamp(scale, MinimumZoom, MaximumZoom);
+            pan = cursor - anchor * zoom;
+            UpdateTransform();
         }
 
         public void Frame(IReadOnlyList<ICanvasNode> nodes)
         {
-            if (layout.width <= 0 || layout.height <= 0 || nodes.Count == 0)
+            var bounds = nodes.Where(node => cards.ContainsKey(node.ViewKey)).Select(node => cards[node.ViewKey].World).ToArray();
+            if (layout.width <= 0 || layout.height <= 0 || bounds.Length == 0)
                 return;
 
-            Rect bounds = GetDisplayedBounds(nodes[0]);
-            for (int i = 1; i < nodes.Count; i++)
+            var min = bounds[0].min;
+            var max = bounds[0].max;
+            foreach (var rect in bounds)
             {
-                Rect node = GetDisplayedBounds(nodes[i]);
-                bounds = Rect.MinMaxRect(
-                    Mathf.Min(bounds.xMin, node.xMin), Mathf.Min(bounds.yMin, node.yMin),
-                    Mathf.Max(bounds.xMax, node.xMax), Mathf.Max(bounds.yMax, node.yMax));
+                min = Vector2.Min(min, rect.min);
+                max = Vector2.Max(max, rect.max);
             }
 
-            float scale = Mathf.Min((layout.width - 64) / bounds.width, (layout.height - 64) / bounds.height);
+            var area = new Rect(min, max - min);
+            float scale = Mathf.Min((layout.width - 64) / area.width, (layout.height - 64) / area.height);
             zoom = Mathf.Clamp(scale, MinimumZoom, 1f);
-            pan = layout.size * 0.5f - bounds.center * zoom;
+            pan = layout.size * 0.5f - area.center * zoom;
             UpdateTransform();
+            ViewCommitted?.Invoke(pan, zoom);
         }
-
-        private Rect GetDisplayedBounds(ICanvasNode node) =>
-            frameBounds.TryGetValue(node.ViewKey, out var bounds) ? bounds : node.Layout;
 
         public void CancelGesture()
         {
-            if (pointerId >= 0)
+            if (IsGesturing)
                 EndGesture(false);
         }
 
-        public static string StatusText(SceneStatus status)
+        internal void LoseFocus()
         {
-            return status switch
-            {
-                SceneStatus.Available => "Scene asset",
-                SceneStatus.OutsideScope => "Outside scope",
-                _ => "Missing scene"
-            };
+            space = false;
+            CancelGesture();
         }
 
-        private bool BeginGesture(PointerDownEvent evt)
+        public static string StatusText(SceneStatus status) => status switch
         {
-            if (pointerId >= 0)
-                return false;
+            SceneStatus.Available => "Scene asset",
+            SceneStatus.OutsideScope => "Outside scope",
+            _ => "Missing scene"
+        };
 
+        private void OnKeyDown(KeyDownEvent evt)
+        {
+            if (evt.keyCode == KeyCode.Space)
+                space = true;
+            else if (evt.keyCode == KeyCode.Escape)
+            {
+                if (IsGesturing)
+                    CancelGesture();
+                else
+                {
+                    SetSelection(null);
+                    SetSelectedEdge(null);
+                    SelectionChanged?.Invoke(null);
+                }
+                evt.StopPropagation();
+            }
+        }
+
+        private void OnPointerDown(PointerDownEvent evt)
+        {
+            if (evt.button == 2 || (evt.button == 0 && space))
+            {
+                Begin(evt, Gesture.Pan);
+                return;
+            }
+            if (evt.button != 0 || IsGesturing)
+                return;
+            bool blank = evt.target == this;
+            bool groupBackground = evt.target is VisualElement { userData: SceneNode scene }
+                && cards[scene.ViewKey].Expanded;
+            if (!blank && !groupBackground)
+                return;
+
+            string edge = PickEdge(this.WorldToLocal((Vector2)evt.position));
+            if (edge != null)
+            {
+                SetSelection(null);
+                SetSelectedEdge(edge);
+                EdgeSelected?.Invoke(edge);
+                evt.StopPropagation();
+                return;
+            }
+
+            if (blank)
+            {
+                extendMarquee = evt.shiftKey;
+                Begin(evt, Gesture.Marquee);
+            }
+        }
+
+        private void StartNodeGesture(PointerDownEvent evt, Card card, bool resize)
+        {
+            if (evt.button != 0 || IsGesturing)
+                return;
+
+            if (evt.clickCount == 2 && !resize)
+            {
+                ChooseNode(card.Node.ViewKey, false, false);
+                NodeActivated?.Invoke(card.Node.ViewKey);
+                evt.StopPropagation();
+                return;
+            }
+
+            ChooseNode(card.Node.ViewKey, evt.shiftKey, !resize);
+            if (evt.shiftKey || !card.Node.CanEditLayout)
+            {
+                evt.StopPropagation();
+                return;
+            }
+
+            Begin(evt, resize ? Gesture.Resize : Gesture.Move);
+            moving = resize ? new[] { (card, card.Display) }
+                : cards.Values.Where(item => selection.Contains(item.Node.ViewKey) && item.Node.CanEditLayout
+                    && (item.Parent == null || !selection.Contains(item.Parent.Node.ViewKey)))
+                    .Select(item => (item, item.Display)).ToArray();
+        }
+
+        private void Begin(PointerDownEvent evt, Gesture kind)
+        {
+            if (IsGesturing)
+                return;
+            gesture = kind;
             pointerId = evt.pointerId;
-            dragStart = this.WorldToLocal((Vector2)evt.position);
+            button = evt.button;
+            start = this.WorldToLocal((Vector2)evt.position);
             initialPan = pan;
             this.CapturePointer(pointerId);
             Focus();
             evt.StopPropagation();
-            return true;
-        }
-
-        private void StartNodeGesture(PointerDownEvent evt, ICanvasNode node, VisualElement card, bool resize, Vector2 offset, Vector2 frameSize)
-        {
-            if (evt.button != 0 || !node.CanEditLayout || !BeginGesture(evt))
-                return;
-
-            draggedNode = node;
-            draggedCard = card;
-            resizing = resize;
-            draggedOffset = offset;
-            draggedFrameSize = frameSize;
-            preview = node.Layout;
-            SelectionChanged?.Invoke(node.ViewKey);
         }
 
         private void OnPointerMove(PointerMoveEvent evt)
         {
             if (evt.pointerId != pointerId)
                 return;
-
-            Vector2 delta = this.WorldToLocal((Vector2)evt.position) - dragStart;
-            if (draggedNode == null)
+            var cursor = this.WorldToLocal((Vector2)evt.position);
+            switch (gesture)
             {
-                pan = initialPan + delta;
-                UpdateTransform();
+                case Gesture.Pan:
+                    pan = initialPan + cursor - start;
+                    UpdateTransform();
+                    break;
+                case Gesture.Move:
+                case Gesture.Resize:
+                    UpdateNodePreview(cursor);
+                    break;
+                case Gesture.Marquee:
+                    ApplyRect(marquee, Bounds(start, cursor));
+                    marquee.style.display = DisplayStyle.Flex;
+                    break;
             }
-            else
-            {
-                preview = draggedNode.Layout;
-                if (resizing)
-                    preview.size = Vector2.Max(MinimumNodeSize, preview.size + delta / zoom);
-                else
-                    preview.position += delta / zoom;
-
-                if (draggedCard.parent.userData is SceneNode parent && frameBounds.TryGetValue(parent.ViewKey, out Rect bounds))
-                {
-                    if (!resizing)
-                        preview.position = Vector2.Max(preview.position, FrameInset - draggedOffset);
-                    bounds.size = Vector2.Max(bounds.size, preview.max + draggedOffset + FramePadding);
-                    ApplyLayout(draggedCard.parent, bounds);
-                }
-
-                ApplyDragLayout(draggedCard, preview);
-            }
-
             evt.StopPropagation();
         }
 
+        private void UpdateNodePreview(Vector2 cursor)
+        {
+            Vector2 delta = (cursor - start) / zoom;
+            preview = new CanvasLayoutChange[moving.Length];
+            var resizedFrames = new HashSet<Card>();
+            for (int i = 0; i < moving.Length; i++)
+            {
+                var (card, initial) = moving[i];
+                var display = initial;
+                if (gesture == Gesture.Resize)
+                {
+                    var size = initial.size + delta;
+                    if (Snap)
+                        size = SnapPoint(size);
+                    display.size = Vector2.Max(card.Expanded ? card.Minimum.size : MinimumNodeSize, size);
+                }
+                else
+                {
+                    display.position += delta;
+                    if (Snap)
+                        display.position = SnapPoint(display.position - card.Offset) + card.Offset;
+                    if (card.Parent != null)
+                    {
+                        display.position = Vector2.Max(display.position, FrameInset);
+                        resizedFrames.Add(card.Parent);
+                    }
+                }
+
+                if (card.Parent != null && gesture == Gesture.Resize)
+                    resizedFrames.Add(card.Parent);
+                var model = display;
+                model.position -= card.Offset;
+                bool expandedResize = card.Expanded && gesture == Gesture.Resize;
+                if (card.Expanded && !expandedResize)
+                    model.size = card.Node.Layout.size;
+                preview[i] = new CanvasLayoutChange(card.Node, model, expandedResize);
+                ApplyLayout(card, display);
+            }
+
+            foreach (var parent in resizedFrames)
+            {
+                var size = parent.Minimum.size;
+                foreach (var child in cards.Values.Where(card => card.Parent == parent))
+                    size = Vector2.Max(size, child.Display.max + FramePadding);
+                var bounds = parent.Display;
+                bounds.size = Vector2.Max(size, ((SceneNode)parent.Node).ExpandedSize);
+                ApplyLayout(parent, bounds);
+            }
+            RebuildEdges();
+        }
+
+        private static Vector2 SnapPoint(Vector2 value) =>
+            new(Mathf.Round(value.x / GridSpacing) * GridSpacing, Mathf.Round(value.y / GridSpacing) * GridSpacing);
+
         private void OnPointerUp(PointerUpEvent evt)
         {
-            if (evt.pointerId != pointerId || evt.button != (draggedNode == null ? 2 : 0))
+            if (evt.pointerId != pointerId || evt.button != button)
                 return;
-
+            var cursor = this.WorldToLocal((Vector2)evt.position);
+            if (gesture == Gesture.Marquee)
+                CompleteMarquee(cursor);
             EndGesture(true);
             evt.StopPropagation();
         }
 
+        private void CompleteMarquee(Vector2 cursor)
+        {
+            if (!extendMarquee)
+                selection.Clear();
+
+            if ((cursor - start).sqrMagnitude > 16f)
+            {
+                Rect bounds = Bounds(ViewToGraph(start), ViewToGraph(cursor));
+                foreach (var entry in cards)
+                {
+                    var rect = entry.Value.World;
+                    if (entry.Value.Expanded)
+                        rect.height = Mathf.Min(64f, rect.height);
+                    if (bounds.Overlaps(rect))
+                        selection.Add(entry.Key);
+                }
+            }
+
+            primary = selection.FirstOrDefault();
+            SetSelectedEdge(null);
+            DrawSelection();
+            SelectionChanged?.Invoke(primary);
+        }
+
         private void EndGesture(bool commit)
         {
-            int id = pointerId;
+            var kind = gesture;
+            var id = pointerId;
+            gesture = Gesture.None;
             pointerId = -1;
             if (this.HasPointerCapture(id))
                 this.ReleasePointer(id);
 
-            ICanvasNode node = draggedNode;
-            VisualElement card = draggedCard;
-            draggedNode = null;
-            draggedCard = null;
-            if (node == null)
+            if (kind == Gesture.Pan)
             {
-                if (!commit)
+                if (commit)
+                    ViewCommitted?.Invoke(pan, zoom);
+                else
                 {
                     pan = initialPan;
                     UpdateTransform();
                 }
-
-                return;
             }
 
-            if (commit)
-                LayoutCommitted?.Invoke(node, preview);
-            else
+            if (kind == Gesture.Marquee)
+                marquee.style.display = DisplayStyle.None;
+
+            var changes = preview;
+            preview = Array.Empty<CanvasLayoutChange>();
+            var previous = moving;
+            moving = Array.Empty<(Card, Rect)>();
+            if (commit && changes.Length > 0)
+                LayoutCommitted?.Invoke(changes);
+            else if (previous.Length > 0)
             {
-                ApplyDragLayout(card, node.Layout);
-                if (card.parent?.userData is SceneNode parent && frameBounds.TryGetValue(parent.ViewKey, out Rect bounds))
-                    ApplyLayout(card.parent, bounds);
+                foreach (var (card, layout) in previous)
+                    ApplyLayout(card, layout);
+                foreach (var frame in previous.Select(edit => edit.card.Parent).Where(parent => parent != null).Distinct())
+                {
+                    var restored = frame.Minimum;
+                    restored.size = Vector2.Max(restored.size, ((SceneNode)frame.Node).ExpandedSize);
+                    ApplyLayout(frame, restored);
+                }
+                RebuildEdges();
             }
         }
 
-        private void ApplyDragLayout(VisualElement card, Rect rect)
+        private static Rect Bounds(Vector2 a, Vector2 b)
         {
-            rect.position += draggedOffset;
-            if (draggedFrameSize != Vector2.zero)
-                rect.size = draggedFrameSize;
-            ApplyLayout(card, rect);
+            var min = Vector2.Min(a, b);
+            return new Rect(min, Vector2.Max(a, b) - min);
+        }
+
+        private void OpenContextMenu(PointerUpEvent evt)
+        {
+            if (evt.button != 1 || IsGesturing)
+                return;
+
+            panel?.contextualMenuManager?.DisplayMenu(evt, this);
+            evt.StopPropagation();
+        }
+
+        private void PopulateContextMenu(ContextualMenuPopulateEvent evt)
+        {
+            ICanvasNode node = null;
+            for (var element = panel?.Pick(evt.mousePosition); element != null && element != this; element = element.parent)
+            {
+                if (element.userData is ICanvasNode item)
+                {
+                    node = item;
+                    break;
+                }
+            }
+            ContextMenuRequested?.Invoke(evt.menu, node, ViewToGraph(this.WorldToLocal(evt.mousePosition)));
         }
 
         private void OnWheel(WheelEvent evt)
         {
-            if (pointerId >= 0)
+            if (IsGesturing)
                 return;
-
-            Vector2 cursor = this.WorldToLocal(evt.mousePosition);
-            Vector2 anchor = (cursor - pan) / zoom;
-            zoom = Mathf.Clamp(zoom * Mathf.Pow(1.08f, -evt.delta.y), MinimumZoom, MaximumZoom);
-            pan = cursor - anchor * zoom;
-            UpdateTransform();
+            ZoomAt(this.WorldToLocal(evt.mousePosition), zoom * Mathf.Pow(1.08f, -evt.delta.y));
+            ViewCommitted?.Invoke(pan, zoom);
             evt.StopPropagation();
         }
 
@@ -389,16 +654,110 @@ namespace DA2.AdventureFramework.Editor
             ZoomChanged?.Invoke(zoom);
         }
 
+        private void RebuildEdges()
+        {
+            anchors.Clear();
+            foreach (var card in cards.Values)
+                if (!string.IsNullOrEmpty(card.Node.NodeId) && !card.Node.HasWarning)
+                    anchors[card.Node.NodeId] = card.World;
+            visuals.Clear();
+            foreach (var edge in edges)
+                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual))
+                    visuals.Add(visual);
+            edgeLayer.MarkDirtyRepaint();
+        }
+
+        private void BuildProxyButtons()
+        {
+            proxyEdges.Clear();
+            foreach (var visual in visuals)
+            {
+                AddProxy(visual.FromProxy, CanvasPortKey.Out, visual.Edge);
+                AddProxy(visual.ToProxy, CanvasPortKey.In, visual.Edge);
+            }
+
+            foreach (var card in cards.Values)
+            {
+                foreach (var port in new[] { CanvasPortKey.In, CanvasPortKey.Out })
+                {
+                    var choices = EdgesAtProxy(card.Node.NodeId, port);
+                    if (choices.Count == 0)
+                        continue;
+                    var proxy = new Button
+                    {
+                        name = $"proxy-{card.Node.NodeId}-{port}",
+                        text = $"{(port == CanvasPortKey.In ? "In" : "Out")} {choices.Count}",
+                        tooltip = "List edges attached to this collapsed group."
+                    };
+                    proxy.AddToClassList("adventure-edge-proxy");
+                    proxy.style.left = port == CanvasPortKey.In ? 0 : StyleKeyword.Auto;
+                    proxy.style.right = port == CanvasPortKey.Out ? 0 : StyleKeyword.Auto;
+                    proxy.clicked += () => ProxySelected?.Invoke(choices);
+                    card.Element.Add(proxy);
+                }
+            }
+        }
+
+        private void AddProxy(string nodeId, CanvasPortKey port, CanvasEdge edge)
+        {
+            if (nodeId == null)
+                return;
+            string key = nodeId + port;
+            if (!proxyEdges.TryGetValue(key, out var linked))
+                proxyEdges[key] = linked = new List<CanvasEdge>();
+            linked.Add(edge);
+        }
+
+        internal IReadOnlyList<CanvasEdge> EdgesAtProxy(string nodeId, CanvasPortKey port) =>
+            nodeId != null && proxyEdges.TryGetValue(nodeId + port, out var choices) ? choices : Array.Empty<CanvasEdge>();
+
+        internal string PickEdge(Vector2 viewportPoint)
+        {
+            Vector2 point = ViewToGraph(viewportPoint);
+            float max = 7f / zoom;
+            foreach (var visual in visuals)
+            {
+                var previous = visual.From;
+                for (int i = 1; i <= 20; i++)
+                {
+                    var next = visual.Point(i / 20f);
+                    var delta = next - previous;
+                    float t = Mathf.Clamp01(Vector2.Dot(point - previous, delta) / Mathf.Max(0.0001f, delta.sqrMagnitude));
+                    if (((previous + t * delta) - point).sqrMagnitude <= max * max)
+                        return visual.Edge.EdgeId;
+                    previous = next;
+                }
+            }
+            return null;
+        }
+
+        private void DrawEdges(MeshGenerationContext context)
+        {
+            var painter = context.painter2D;
+            foreach (var visual in visuals)
+            {
+                bool selected = visual.Edge.EdgeId == selectedEdge;
+                painter.strokeColor = selected ? new Color32(255, 213, 130, 255)
+                    : visual.MissingFrom || visual.MissingTo ? new Color32(246, 150, 110, 255)
+                    : new Color32(128, 186, 223, 255);
+                painter.lineWidth = selected ? 4f : 2f;
+                painter.BeginPath();
+                painter.MoveTo(visual.From);
+                for (int i = 1; i <= 20; i++)
+                    painter.LineTo(visual.Point(i / 20f));
+                painter.Stroke();
+            }
+        }
+
         private void DrawGrid(MeshGenerationContext context)
         {
             if (contentRect.width <= 0 || contentRect.height <= 0)
                 return;
-
             float spacing = GridSpacing * zoom;
             while (spacing < 13)
                 spacing *= 2;
 
-            Painter2D painter = context.painter2D;
+            var painter = context.painter2D;
             painter.strokeColor = new Color32(54, 59, 65, 255);
             painter.lineWidth = 1f;
             painter.BeginPath();
@@ -407,22 +766,26 @@ namespace DA2.AdventureFramework.Editor
                 painter.MoveTo(new Vector2(x, 0));
                 painter.LineTo(new Vector2(x, contentRect.height));
             }
-
             for (float y = Mathf.Repeat(pan.y, spacing); y < contentRect.height; y += spacing)
             {
                 painter.MoveTo(new Vector2(0, y));
                 painter.LineTo(new Vector2(contentRect.width, y));
             }
-
             painter.Stroke();
         }
 
-        private static void ApplyLayout(VisualElement card, Rect rect)
+        private static void ApplyLayout(Card card, Rect rect)
         {
-            card.style.left = rect.x;
-            card.style.top = rect.y;
-            card.style.width = rect.width;
-            card.style.height = rect.height;
+            card.Display = rect;
+            ApplyRect(card.Element, rect);
+        }
+
+        private static void ApplyRect(VisualElement element, Rect rect)
+        {
+            element.style.left = rect.x;
+            element.style.top = rect.y;
+            element.style.width = rect.width;
+            element.style.height = rect.height;
         }
     }
 }

@@ -8,12 +8,14 @@ Use Unity 6.3 LTS or later. The primary development version is **6000.3.25f1**.
 1. Open the test project in Unity. In **Window > Package Management > Package Manager**, click **+** in the toolbar and choose **Install package from disk** and select this repository's `package.json`.
 2. Open **Window > Adventure Framework > Game Setup**. Enter a name and choose a parent folder under `Assets`, then select **Create Adventure Game**. Use **Open Existing** with the new `GameConfig.asset` to open its Canvas. Use **Repair Setup** on that asset if creation stopped partway through.
 3. **Adventure Canvas** reopens the most recently selected workspace. New games start with an Entry scene in their `Scenes` folder. Use **Scene folder** to select a different scope.
-4. Use **New Scene** to create `Kitchen` and `Garden`, or use existing scenes. Drag a node header to move it, drag its lower-right corner to resize, middle-drag to pan, and scroll to zoom. **Frame All** brings the nodes into view. Node layout for a new game is saved in its `Editor/AdventureWorkspace.asset`.
+4. Use **New Scene** to create `Kitchen` and `Garden`, or use existing scenes. Drag a node header to move it, drag its lower-right corner to resize, middle-drag or hold Space and left-drag to pan, and scroll to zoom. Shift-click or drag a selection box to select multiple nodes. **Frame All** brings the nodes into view. Node layout for a new game is saved in its `Editor/AdventureWorkspace.asset`.
 5. Select a node to open its scene additively or rename it. Rename or move a scene from the Project window to check that its node keeps the same position. Moved or deleted scenes can be inspected through their node status.
 
 Right-click empty canvas space and choose **New Scene** to create the next available numbered scene (`scene1`, `scene2`, and so on) in the scope folder. Its node appears at the click position. Right-click a node for **Open Additive**, **Rename**, **Position** (enter X/Y or snap to the grid), and **Delete Scene**. Deletion asks for confirmation and moves the actual scene asset to the trash.
 
-The initial slice covers scene authoring and layout. Edge authoring and runtime scene transitions are later milestones.
+To draw a presentation link, use **Presentation Link → Start Here** on the source node and **Connect Here** on the destination node. Select a line to inspect it or select **In/Out** on a collapsed group to choose among its links. **Hide Scene Node** hides a scene from the graph, and **Hidden** shows it again.
+
+Each workspace saves group sizes, collapsed state and presentation links. Pan, zoom and Snap are personal view preferences.
 
 To discover the package's Edit Mode tests when installed from a local path, enable `com.da2.adventure-framework` in the test project's `testables` array, then open **Window > General > Test Runner**.
 

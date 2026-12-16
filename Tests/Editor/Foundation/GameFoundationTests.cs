@@ -77,7 +77,7 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
 
             var original = GameSetup.Open(game);
             Assert.That(original.Status, Is.EqualTo(CommandStatus.Success), original.Diagnostic?.Message);
-            Assert.That(original.Value.SchemaVersion, Is.EqualTo(1));
+            Assert.That(original.Value.SchemaVersion, Is.EqualTo(CanvasWorkspace.CurrentSchemaVersion));
             original.Value.Reconcile(original.Value.Folder);
             var node = original.Value.Nodes.Single();
             var layout = new Rect(71, 122, 236, 112);

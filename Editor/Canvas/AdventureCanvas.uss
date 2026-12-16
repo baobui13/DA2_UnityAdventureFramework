@@ -122,3 +122,23 @@
 .adventure-object-node .adventure-node-title {
     background-color: #39534f;
 }
+
+.adventure-marquee {
+    position: absolute;
+    border-width: 1px;
+    border-color: #88b8ed;
+    background-color: rgba(104, 168, 222, 0.17);
+}
+
+.adventure-edge-proxy {
+    position: absolute;
+    top: 56px;
+    font-size: 11px;
+    min-width: 32px;
+    margin: 0;
+    border-radius: 4px;
+}
+
+.adventure-edge-selected {
+    border-color: #ffd582;
+}
