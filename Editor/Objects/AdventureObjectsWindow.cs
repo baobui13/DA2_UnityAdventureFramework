@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -175,18 +176,19 @@ namespace DA2.AdventureFramework.Editor
             placeObject.SetEnabled(editable && loaded && selectedPrefab && PrefabStageUtility.GetCurrentPrefabStage() == null);
             prefabField.SetValueWithoutNotify(selectedPrefab);
 
-            var objects = ObjectAuthoring.List(scene);
+            var objects = ObjectAuthoring.List(scene, game);
             if (!selectedObject || selectedObject.gameObject.scene != scene)
                 selectedObject = null;
 
-            var duplicateIds = objects.GroupBy(item => item.InstanceId)
-                .Where(group => group.Count() > 1)
-                .Select(group => group.Key)
-                .ToHashSet();
+            var byId = ObjectAuthoring.ListLoadedIdentities(game, scene)
+                .ToLookup(item => item.InstanceId, StringComparer.OrdinalIgnoreCase);
+            var conflicts = selectedObject
+                ? byId[selectedObject.InstanceId].Where(item => item != selectedObject).ToArray()
+                : Array.Empty<AdventureObjectIdentity>();
             objectList.Clear();
             foreach (var item in objects)
             {
-                bool invalid = string.IsNullOrEmpty(item.InstanceId) || duplicateIds.Contains(item.InstanceId);
+                bool invalid = !ObjectAuthoring.IsValidId(item.InstanceId) || byId[item.InstanceId].Skip(1).Any();
                 string marker = selectedObject == item ? "  •" : "";
                 var button = new Button(() =>
                 {
@@ -204,10 +206,10 @@ namespace DA2.AdventureFramework.Editor
             if (loaded && objects.Count == 0)
                 objectList.Add(new Label("No adventure objects in this scene."));
 
-            DrawDetails(editable, selectedObject && duplicateIds.Contains(selectedObject.InstanceId));
+            DrawDetails(editable && PrefabStageUtility.GetCurrentPrefabStage() == null, conflicts);
         }
 
-        private void DrawDetails(bool editable, bool duplicateId)
+        private void DrawDetails(bool editable, IReadOnlyList<AdventureObjectIdentity> conflicts)
         {
             details.Clear();
             var item = selectedObject;
@@ -222,15 +224,47 @@ namespace DA2.AdventureFramework.Editor
             details.Add(new Button(() => Run(() => ObjectAuthoring.Rename(item, name.value))) { text = "Rename" });
             details.Add(new Button(() => Run(() =>
             {
-                selectedObject = ObjectAuthoring.Duplicate(item);
+                bool rebindRules = ObjectAuthoring.HasRulesInSubtree(item.gameObject);
+                selectedObject = ObjectAuthoring.Duplicate(item, game);
                 SelectInHierarchy(selectedObject);
+                if (rebindRules)
+                    ShowNotification(new GUIContent("Assign rules to the duplicated objects."));
             })) { text = "Duplicate Object" });
 
-            if (duplicateId || string.IsNullOrEmpty(item.InstanceId))
+            if (!ObjectAuthoring.IsValidId(item.InstanceId))
+                details.Add(new Button(() => Run(() => ObjectAuthoring.RepairId(item, game))) { text = "Assign New ID" });
+            else if (conflicts.Count != 0)
             {
-                details.Add(new HelpBox("Choose the copy that should receive a new ID. Existing references keep the old ID.",
+                details.Add(new HelpBox("Choose the canonical instance. This copy receives a new ID and needs its rules rebound.",
                     HelpBoxMessageType.Warning));
-                details.Add(new Button(() => Run(() => ObjectAuthoring.RepairId(item))) { text = "Assign New ID" });
+                details.Add(new Button(() =>
+                {
+                    var menu = new GenericMenu();
+                    foreach (var canonical in conflicts)
+                        menu.AddItem(new GUIContent(ObjectLocator(canonical)), false,
+                            () => Run(() => ObjectAuthoring.RepairId(item, game, canonical)));
+                    menu.ShowAsContext();
+                }) { text = "Choose Canonical Object…" });
+            }
+
+            if (game)
+            {
+                var destinations = game.Scenes.Where(registration => registration.UnityGuid != sceneGuid)
+                    .Where(registration => SceneCatalog.Resolve(registration.UnityGuid, "Assets").OpenStatus
+                        == SceneOpenStatus.Loaded).ToArray();
+                if (destinations.Length != 0)
+                    details.Add(new Button(() =>
+                    {
+                        var menu = new GenericMenu();
+                        foreach (var destination in destinations)
+                            menu.AddItem(new GUIContent(destination.DisplayName), false, () => Run(() =>
+                            {
+                                ObjectAuthoring.Move(item, game, destination.UnityGuid);
+                                sceneGuid = destination.UnityGuid;
+                                SelectInHierarchy(item);
+                            }));
+                        menu.ShowAsContext();
+                    }) { text = "Move to Scene…" });
             }
 
             details.Add(new Button(() => Run(() =>
@@ -240,10 +274,18 @@ namespace DA2.AdventureFramework.Editor
                         "Delete Object", "Cancel"))
                     return;
 
-                ObjectAuthoring.Delete(item);
+                ObjectAuthoring.Delete(item, game);
                 selectedObject = null;
             })) { text = "Delete Object..." });
             details.SetEnabled(editable);
+        }
+
+        private static string ObjectLocator(AdventureObjectIdentity item)
+        {
+            var path = new Stack<string>();
+            for (Transform current = item.transform; current; current = current.parent)
+                path.Push($"{current.name} [{current.GetSiblingIndex()}]".Replace('/', '∕'));
+            return item.gameObject.scene.path.Replace('/', '∕') + " · " + string.Join(" › ", path);
         }
 
         private static void SelectInHierarchy(AdventureObjectIdentity item)

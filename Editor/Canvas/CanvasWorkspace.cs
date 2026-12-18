@@ -175,7 +175,7 @@ namespace DA2.AdventureFramework.Editor
                         scene.Layout = edit.Layout;
                 }
                 else if (edit.Node is ObjectGraphNode child)
-                    SetObjectLayout(child.SceneGuid, child.LayoutId, edit.Layout);
+                    SetObjectLayout(child.SceneGuid, child.LayoutId, edit.Layout, child.NodeId);
             }
             Undo.FlushUndoRecordObjects();
             Save();
@@ -216,7 +216,7 @@ namespace DA2.AdventureFramework.Editor
         private void KeepEndpoint(ICanvasNode node)
         {
             if (node is ObjectGraphNode child)
-                SetObjectLayout(child.SceneGuid, child.LayoutId, child.Layout).SetTitle(child.Title);
+                SetObjectLayout(child.SceneGuid, child.LayoutId, child.Layout, child.NodeId).SetTitle(child.Title);
         }
 
         internal void RemovePresentationEdge(CanvasEdge edge)
@@ -266,17 +266,61 @@ namespace DA2.AdventureFramework.Editor
             Save();
         }
 
-        private ObjectNodeLayout SetObjectLayout(string sceneGuid, string instanceId, Rect layout)
+        private ObjectNodeLayout SetObjectLayout(string sceneGuid, string instanceId, Rect layout, string nodeId = null)
         {
             var entry = objectLayouts.Find(item => item.Matches(sceneGuid, instanceId));
             if (entry == null)
             {
-                entry = new ObjectNodeLayout(sceneGuid, instanceId, layout);
+                entry = new ObjectNodeLayout(sceneGuid, instanceId, layout, nodeId);
                 objectLayouts.Add(entry);
             }
             else
                 entry.Layout = layout;
             return entry;
+        }
+
+        internal ObjectNodeLayout FindObjectLayout(string sceneGuid, string key) =>
+            objectLayouts.Find(item => item.Matches(sceneGuid, key));
+
+        internal void PromoteObjectLayout(ObjectGraphNode node, string key, bool withUndo)
+        {
+            var previous = FindObjectLayout(node.SceneGuid, node.LayoutId);
+            if (FindObjectLayout(node.SceneGuid, key) != null)
+                return;
+
+            if (withUndo)
+                Undo.RecordObject(this, "Register Adventure Object");
+            if (previous == null)
+                SetObjectLayout(node.SceneGuid, key, node.Layout, node.NodeId).SetTitle(node.Title);
+            else
+                previous.Relocate(node.SceneGuid, key, previous.Layout);
+            EditorUtility.SetDirty(this);
+            if (withUndo)
+                Undo.FlushUndoRecordObjects();
+        }
+
+        internal void ReconcileMovedObject(string sceneGuid, string instanceId, ObjectGraphNode previous)
+        {
+            if (FindObjectLayout(sceneGuid, instanceId) != null)
+                return;
+            var candidates = objectLayouts.Where(item => item.SubjectKey == instanceId).Take(2).ToArray();
+            if (candidates.Length > 1)
+                return;
+            var entry = candidates.FirstOrDefault();
+            if (entry == null && previous == null)
+                return;
+            string oldScene = entry?.SceneGuid ?? previous.SceneGuid;
+            if (oldScene == sceneGuid)
+                return;
+
+            Rect layout = entry?.Layout ?? previous.Layout;
+            if (Find(oldScene) is SceneNode from && Find(sceneGuid) is SceneNode to)
+                layout.position += from.Layout.position - to.Layout.position;
+            if (entry != null)
+                entry.Relocate(sceneGuid, instanceId, layout);
+            else
+                SetObjectLayout(sceneGuid, instanceId, layout, previous.NodeId).SetTitle(previous.Title);
+            EditorUtility.SetDirty(this);
         }
 
         public void Save()
@@ -307,21 +351,31 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private string instanceId;
         [SerializeField] private Rect layout;
         [SerializeField] private string displayTitle;
+        [SerializeField] private string nodeId;
 
         public string SceneGuid => sceneGuid;
         public string SubjectKey => instanceId;
         public string DisplayTitle => string.IsNullOrEmpty(displayTitle)
             ? (instanceId ?? string.Empty)[..Mathf.Min(8, instanceId?.Length ?? 0)] : displayTitle;
         internal void SetTitle(string value) => displayTitle = value;
-        public string NodeId => CanvasWorkspace.ObjectNodeId(sceneGuid, instanceId);
+        public string NodeId => string.IsNullOrEmpty(nodeId) ? CanvasWorkspace.ObjectNodeId(sceneGuid, instanceId) : nodeId;
         public CanvasNodeKind Kind => CanvasNodeKind.Object;
         public Rect Layout { get => layout; set => layout = value; }
 
-        public ObjectNodeLayout(string sceneGuid, string instanceId, Rect layout)
+        public ObjectNodeLayout(string sceneGuid, string instanceId, Rect layout, string nodeId = null)
         {
             this.sceneGuid = sceneGuid;
             this.instanceId = instanceId;
             this.layout = layout;
+            this.nodeId = nodeId;
+        }
+
+        internal void Relocate(string scene, string key, Rect bounds)
+        {
+            nodeId = NodeId;
+            sceneGuid = scene;
+            instanceId = key;
+            layout = bounds;
         }
 
         public bool Matches(string scene, string id) => sceneGuid == scene && instanceId == id;

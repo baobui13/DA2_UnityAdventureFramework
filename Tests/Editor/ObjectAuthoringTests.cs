@@ -1,14 +1,20 @@
 using System;
+using System.Linq;
+using System.Collections;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
+using UnityEngine.UIElements;
 
 namespace DA2.AdventureFramework.Editor.Tests
 {
     public sealed class ObjectAuthoringTests
     {
+        private sealed class TestRuleSet : ObjectRuleSet { }
+
         private string folder;
         private Scene kitchen;
         private Scene hall;
@@ -365,6 +371,349 @@ namespace DA2.AdventureFramework.Editor.Tests
 
             ObjectAuthoring.Delete(child);
             Assert.That(ObjectAuthoring.ListSceneObjects(kitchen), Is.EqualTo(new[] { parent }));
+        }
+
+        [Test]
+        public void DuplicateSubtreeRekeysLocalBindingsAndUndoRestoresTheCopyWithItsNewIds()
+        {
+            var prefab = ObjectAuthoring.CreatePrefab(folder + "/Duplicate.prefab");
+            var original = ObjectAuthoring.Place(prefab, kitchen, "Door");
+            var latch = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Latch");
+            latch.transform.SetParent(original.transform);
+            var child = ObjectAuthoring.Register(latch, kitchen);
+            var ruleSet = ScriptableObject.CreateInstance<TestRuleSet>();
+            AssetDatabase.CreateAsset(ruleSet, folder + "/Rules.asset");
+            var bindingHolder = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Latch bindings");
+            bindingHolder.transform.SetParent(original.transform);
+            SetBindings(child, ruleSet, bindingHolder);
+            Assert.That(ObjectAuthoring.HasRulesInSubtree(original.gameObject), Is.True);
+
+            var copy = ObjectAuthoring.Duplicate(original);
+            var copyChild = copy.GetComponentsInChildren<AdventureObjectIdentity>(true)[1];
+            string[] copyIds = { copy.InstanceId, copyChild.InstanceId };
+            Assert.That(copyIds, Is.Unique);
+            Assert.That(copy.InstanceId, Is.Not.EqualTo(original.InstanceId));
+            Assert.That(copyChild.InstanceId, Is.Not.EqualTo(child.InstanceId));
+            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(copy.gameObject), Is.EqualTo(prefab));
+            var copyBinding = copy.GetComponentInChildren<ObjectBinding>(true);
+            var copyVisual = copy.GetComponentInChildren<ObjectStateBinding>(true);
+            Assert.That(copyBinding.TargetId, Is.EqualTo(copyChild.InstanceId));
+            Assert.That(copyVisual.TargetId, Is.EqualTo(copyChild.InstanceId));
+            Assert.That(copyBinding.VisualBinding, Is.SameAs(copyVisual));
+            Assert.That(copyBinding.RuleSet, Is.Null);
+            Assert.That(ObjectAuthoring.HasRulesInSubtree(copy.gameObject), Is.False);
+            Assert.That(bindingHolder.GetComponent<ObjectBinding>().RuleSet, Is.EqualTo(ruleSet));
+
+            Undo.PerformUndo();
+            Assert.That(ObjectAuthoring.List(kitchen), Has.Count.EqualTo(2));
+            Undo.PerformRedo();
+            Assert.That(ObjectAuthoring.List(kitchen).Select(item => item.InstanceId), Is.SupersetOf(copyIds));
+        }
+
+        [Test]
+        public void FixNativeDuplicatePreservesCanonicalIdentityAndUndoRestoresTheDuplicate()
+        {
+            var item = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Door");
+            var original = ObjectAuthoring.Register(item, kitchen);
+            SetBindings(original, null);
+            var copy = GameObjectUtility.DuplicateGameObject(item).GetComponent<AdventureObjectIdentity>();
+            string originalId = original.InstanceId;
+            Assert.That(ObjectAuthoring.FindIdConflicts(copy, null), Is.EqualTo(new[] { original }));
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.RepairId(copy));
+            ObjectAuthoring.RepairId(copy, canonical: original);
+            string fixedId = copy.InstanceId;
+            Assert.That(fixedId, Is.Not.EqualTo(originalId));
+            Assert.That(original.InstanceId, Is.EqualTo(originalId));
+            Assert.That(original.GetComponent<ObjectBinding>().TargetId, Is.EqualTo(originalId));
+            Assert.That(copy.GetComponent<ObjectBinding>().TargetId, Is.EqualTo(fixedId));
+
+            Undo.PerformUndo();
+            Assert.That(copy.InstanceId, Is.EqualTo(originalId));
+            Assert.That(copy.GetComponent<ObjectBinding>().TargetId, Is.EqualTo(originalId));
+            Undo.PerformRedo();
+            Assert.That(copy.InstanceId, Is.EqualTo(fixedId));
+        }
+
+        [Test]
+        public void MovePrefabSubtreeKeepsLinkOverrideAndSceneInOneUndoGroup()
+        {
+            var game = ScriptableObject.CreateInstance<GameConfig>();
+            game.Initialize("Move");
+            AssetDatabase.CreateAsset(game, folder + "/Game.asset");
+            string source = AssetDatabase.AssetPathToGUID(kitchen.path);
+            string destination = AssetDatabase.AssetPathToGUID(hall.path);
+            foreach (string guid in new[] { source, destination })
+            {
+                Assert.That(GameplaySceneCommands.Register(game, guid).Status, Is.EqualTo(CommandStatus.Success));
+                Assert.That(GameplaySceneCommands.Setup(game, guid).Status, Is.EqualTo(CommandStatus.Success));
+            }
+
+            var prefab = ObjectAuthoring.CreatePrefab(folder + "/Door.prefab");
+            var door = ObjectAuthoring.Place(PrefabCatalog.GetReference(prefab), game, source, "Back Door");
+            var parent = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Cabinet");
+            parent.transform.SetParent(SceneEntry(kitchen).GameplayRoot.transform);
+            Undo.SetTransformParent(door.transform, parent.transform, "Nest Door");
+            var child = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Handle");
+            child.transform.SetParent(door.transform);
+            var handle = ObjectAuthoring.Register(child, kitchen, game);
+            string id = door.InstanceId;
+            string childId = handle.InstanceId;
+            SetBindings(door, null, parent);
+            Assert.That(Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.Move(door, game, destination))
+                .Message, Does.Contain("target"));
+            Assert.That(door.transform.parent, Is.EqualTo(parent.transform));
+            Assert.That(door.gameObject.scene, Is.EqualTo(kitchen));
+
+            UnityEngine.Object.DestroyImmediate(parent.GetComponent<ObjectBinding>());
+            UnityEngine.Object.DestroyImmediate(parent.GetComponent<ObjectStateBinding>());
+            SetBindings(door, null);
+            ObjectAuthoring.Move(door, game, destination);
+            Assert.That(door.transform.parent, Is.EqualTo(SceneEntry(hall).GameplayRoot.transform));
+            Assert.That(door.gameObject.scene, Is.EqualTo(hall));
+            Assert.That(handle.gameObject.scene, Is.EqualTo(hall));
+            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(door.gameObject), Is.EqualTo(prefab));
+
+            Undo.PerformUndo();
+            Assert.That(door.transform.parent, Is.EqualTo(parent.transform));
+            Assert.That(door.gameObject.scene, Is.EqualTo(kitchen));
+            Assert.That(handle.gameObject.scene, Is.EqualTo(kitchen));
+            Assert.That(door.GetComponent<ObjectBinding>().TargetId, Is.EqualTo(id));
+
+            Undo.PerformRedo();
+            Assert.That(door.gameObject.scene, Is.EqualTo(hall));
+            string destinationPath = hall.path;
+            Assert.That(EditorSceneManager.SaveScene(hall), Is.True);
+            Assert.That(EditorSceneManager.CloseScene(hall, true), Is.True);
+            hall = EditorSceneManager.OpenScene(destinationPath, OpenSceneMode.Additive);
+            var reopened = ObjectAuthoring.List(hall).Single(item => item.InstanceId == id);
+            Assert.That(reopened.name, Is.EqualTo("Back Door"));
+            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(reopened.gameObject), Is.EqualTo(prefab));
+            Assert.That(reopened.GetComponentsInChildren<AdventureObjectIdentity>(true)
+                .Any(item => item.InstanceId == childId), Is.True);
+        }
+
+        [Test]
+        public void MovedObjectOnlyAppearsInDestinationCacheAfterBothScenesClose()
+        {
+            var workspace = ScriptableObject.CreateInstance<CanvasWorkspace>();
+            workspace.Initialize(null, folder);
+            AssetDatabase.CreateAsset(workspace, folder + "/MovedWorkspace.asset");
+            workspace.Reconcile(folder);
+            string source = AssetDatabase.AssetPathToGUID(kitchen.path);
+            string destination = AssetDatabase.AssetPathToGUID(hall.path);
+            workspace.Find(source).SetCollapsed(false);
+            workspace.Find(destination).SetCollapsed(false);
+
+            var door = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Door");
+            ObjectAuthoring.Register(door, kitchen);
+            var catalog = new ObjectCatalog();
+            var original = catalog.Project(workspace)[source].Single();
+
+            SceneManager.MoveGameObjectToScene(door, hall);
+            Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+            Assert.That(EditorSceneManager.CloseScene(kitchen, true), Is.True);
+            catalog.Invalidate();
+            var moved = catalog.Project(workspace);
+            Assert.That(moved[source], Is.Empty);
+            Assert.That(moved[destination].Single().NodeId, Is.EqualTo(original.NodeId));
+
+            Assert.That(EditorSceneManager.SaveScene(hall), Is.True);
+            Assert.That(EditorSceneManager.CloseScene(hall, true), Is.True);
+            var closed = catalog.Project(workspace);
+            Assert.That(closed[source], Is.Empty);
+            Assert.That(closed[destination].Single().Unloaded, Is.True);
+        }
+
+        [UnityTest, Explicit("Run in its own Editor with graphics.")]
+        public IEnumerator CanvasObservesHierarchyRegistrationMoveRemovalAndUnloadedCache()
+        {
+            var game = ScriptableObject.CreateInstance<GameConfig>();
+            game.Initialize("Kitchen Garden");
+            AssetDatabase.CreateAsset(game, folder + "/Game.asset");
+            Assert.That(EditorSceneManager.SaveScene(hall, folder + "/Garden.unity"), Is.True);
+            string source = AssetDatabase.AssetPathToGUID(kitchen.path);
+            string destination = AssetDatabase.AssetPathToGUID(hall.path);
+            foreach (string guid in new[] { source, destination })
+            {
+                Assert.That(GameplaySceneCommands.Register(game, guid).Status, Is.EqualTo(CommandStatus.Success));
+                Assert.That(GameplaySceneCommands.Setup(game, guid).Status, Is.EqualTo(CommandStatus.Success));
+            }
+
+            var workspace = ScriptableObject.CreateInstance<CanvasWorkspace>();
+            workspace.Initialize(game, folder);
+            AssetDatabase.CreateAsset(workspace, folder + "/Canvas.asset");
+            workspace.Reconcile(folder);
+            workspace.Find(source).SetCollapsed(false);
+            workspace.Find(destination).SetCollapsed(false);
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.position = new Rect(40, 40, 950, 590);
+            window.Show();
+            yield return null;
+            yield return null;
+            var root = window.rootVisualElement;
+            Assert.That(root.Q<CanvasViewport>().panel, Is.Not.Null);
+            var priorSelection = Selection.activeObject;
+            try
+            {
+                var cabinet = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Cabinet");
+                cabinet.transform.SetParent(SceneEntry(kitchen).GameplayRoot.transform);
+                var door = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Door");
+                door.transform.SetParent(cabinet.transform);
+                door.SetActive(false);
+                yield return WaitForNode(root, "Door", source);
+                var discovered = FindNode(root, "Door", source);
+                Assert.That(discovered.Subtitle, Is.EqualTo("Discovered"));
+                var layout = new Rect(88, 72, 236, 112);
+                workspace.CommitLayouts(new[] { new CanvasLayoutChange(discovered, layout) });
+                yield return null;
+                var doorCard = root.Query<VisualElement>(className: "adventure-object-node").ToList()
+                    .Single(element => element.userData is ObjectGraphNode node && node.Target == door);
+                using (var select = KeyDownEvent.GetPooled('\r', KeyCode.Return, EventModifiers.None))
+                {
+                    select.target = doorCard;
+                    doorCard.SendEvent(select);
+                }
+                var register = root.Query<Button>().ToList()
+                    .Single(button => button.text == "Register Adventure Object");
+                Submit(register);
+
+                var identity = door.GetComponent<AdventureObjectIdentity>();
+                string id = identity.InstanceId;
+                Assert.That(FindNode(root, "Door", source).NodeId, Is.EqualTo(discovered.NodeId));
+                Assert.That(FindNode(root, "Door", source).Layout, Is.EqualTo(layout));
+                Undo.PerformUndo();
+                Assert.That(door.GetComponent<AdventureObjectIdentity>(), Is.Null, "Register must use a single Undo.");
+                yield return WaitForNode(root, "Door", source, "Discovered");
+                Assert.That(FindNode(root, "Door", source).NodeId, Is.EqualTo(discovered.NodeId));
+                Undo.PerformRedo();
+                identity = door.GetComponent<AdventureObjectIdentity>();
+                Assert.That(identity, Is.Not.Null, "Redo must restore the registration component.");
+                Assert.That(identity.InstanceId, Is.EqualTo(id));
+                yield return WaitForNode(root, "Door", source, "Managed");
+
+                var edge = workspace.ConnectPresentation(FindNode(root, "Door", source), workspace.Find(source));
+                SetBindings(identity, null);
+                ObjectAuthoring.Move(identity, game, destination);
+                Assert.That(door.scene, Is.EqualTo(hall));
+                Assert.That(door.transform.parent, Is.EqualTo(SceneEntry(hall).GameplayRoot.transform));
+                yield return WaitForNode(root, "Door", destination);
+                var moved = FindNode(root, "Door", destination);
+                Assert.That(moved.NodeId, Is.EqualTo(discovered.NodeId));
+                Assert.That(edge.From.NodeId, Is.EqualTo(moved.NodeId));
+                Assert.That(moved.Layout.position + workspace.Find(destination).Layout.position,
+                    Is.EqualTo(layout.position + workspace.Find(source).Layout.position));
+                Assert.That(identity.InstanceId, Is.EqualTo(id));
+                Undo.PerformUndo();
+                yield return WaitForNode(root, "Door", source);
+                Assert.That(door.transform.parent, Is.EqualTo(cabinet.transform));
+                Assert.That(door.scene, Is.EqualTo(kitchen));
+                Assert.That(identity.GetComponent<ObjectBinding>().TargetId, Is.EqualTo(id));
+                Assert.That(FindNode(root, "Door", source).Layout, Is.EqualTo(layout));
+                Undo.PerformRedo();
+                yield return WaitForNode(root, "Door", destination);
+
+                var groupCard = root.Query<VisualElement>(className: "adventure-scene-frame").ToList()
+                    .Single(element => element.userData == workspace.Find(destination));
+                Submit(groupCard.Query<Button>().ToList().Single(button => button.text == "−"));
+                Assert.That(FindNode(root, "Door", destination), Is.Null);
+                var proxy = root.Q<Button>($"proxy-{workspace.Find(destination).NodeId}-Out");
+                Assert.That(proxy, Is.Not.Null);
+                Submit(proxy);
+                Assert.That(root.Q<Button>($"edge-{edge.EdgeId}"), Is.Not.Null);
+                groupCard = root.Query<VisualElement>(className: "adventure-node").ToList()
+                    .Single(element => element.userData == workspace.Find(destination));
+                Submit(groupCard.Query<Button>().ToList().Single(button => button.text == "+"));
+                Assert.That(FindNode(root, "Door", destination).Layout, Is.EqualTo(moved.Layout));
+
+                ObjectAuthoring.Delete(identity, game);
+                double deadline = EditorApplication.timeSinceStartup + 2;
+                while (EditorApplication.timeSinceStartup < deadline && FindNode(root, "Door", destination) != null)
+                    yield return null;
+                Assert.That(FindNode(root, "Door", destination), Is.Null);
+                Undo.PerformUndo();
+                yield return WaitForNode(root, "Door", destination);
+                Assert.That(FindNode(root, "Door", destination).Object.InstanceId, Is.EqualTo(id));
+
+                var prefab = ObjectAuthoring.CreatePrefab(folder + "/StageOnly.prefab");
+                ObjectAuthoring.EditPrefab(PrefabCatalog.GetReference(prefab));
+                var stage = PrefabStageUtility.GetCurrentPrefabStage();
+                Assert.That(ObjectAuthoring.ReadGameplayObjects(stage.scene, game), Is.Empty);
+                Assert.That(ObjectAuthoring.ReadGameplayObjects(stage.scene, null), Is.Empty);
+                StageUtility.GoToMainStage();
+
+                Assert.That(EditorSceneManager.SaveScene(hall), Is.True);
+                Assert.That(EditorSceneManager.CloseScene(hall, true), Is.True);
+                yield return WaitForNode(root, "Door", destination, "Unloaded");
+                Assert.That(FindNode(root, "Door", destination).NodeId, Is.EqualTo(discovered.NodeId));
+                Assert.That(FindNode(root, "Door", destination).Target, Is.Null);
+                hall = EditorSceneManager.OpenScene(folder + "/Garden.unity", OpenSceneMode.Additive);
+                yield return WaitForNode(root, "Door", destination, "Managed");
+                Assert.That(FindNode(root, "Door", destination).NodeId, Is.EqualTo(discovered.NodeId));
+                Assert.That(FindNode(root, "Door", destination).Object.InstanceId, Is.EqualTo(id));
+
+                var loose = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Loose Handle");
+                loose.transform.SetParent(SceneEntry(kitchen).GameplayRoot.transform);
+                yield return WaitForNode(root, "Loose Handle", source, "Discovered");
+                var beforeSave = FindNode(root, "Loose Handle", source);
+                Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+                double saveDeadline = EditorApplication.timeSinceStartup + 2;
+                while (EditorApplication.timeSinceStartup < saveDeadline &&
+                    FindNode(root, "Loose Handle", source)?.LayoutId.StartsWith("unity:", StringComparison.Ordinal) != true)
+                    yield return null;
+                var saved = FindNode(root, "Loose Handle", source);
+                Assert.That(saved.LayoutId, Does.StartWith("unity:"));
+                Assert.That(saved.NodeId, Is.EqualTo(beforeSave.NodeId));
+            }
+            finally
+            {
+                if (PrefabStageUtility.GetCurrentPrefabStage() != null)
+                    StageUtility.GoToMainStage();
+                Selection.activeObject = priorSelection;
+                window.Close();
+            }
+        }
+
+        private static void Submit(Button button)
+        {
+            using var submit = NavigationSubmitEvent.GetPooled();
+            submit.target = button;
+            button.SendEvent(submit);
+        }
+
+        private static ObjectGraphNode FindNode(VisualElement root, string title, string sceneGuid) =>
+            root.Query<VisualElement>(className: "adventure-object-node").ToList()
+                .Select(element => element.userData).OfType<ObjectGraphNode>()
+                .SingleOrDefault(node => node.Title == title && node.SceneGuid == sceneGuid);
+
+        private static IEnumerator WaitForNode(VisualElement root, string title, string sceneGuid, string subtitle = null)
+        {
+            double deadline = EditorApplication.timeSinceStartup + 2;
+            while (EditorApplication.timeSinceStartup < deadline)
+            {
+                var node = FindNode(root, title, sceneGuid);
+                if (node != null && (subtitle == null || node.Subtitle == subtitle))
+                    yield break;
+                yield return null;
+            }
+            var actual = FindNode(root, title, sceneGuid);
+            Assert.Fail($"Canvas did not show {title} in {sceneGuid} ({subtitle}). Actual: {actual?.Subtitle ?? "absent"}.");
+        }
+
+        private static void SetBindings(AdventureObjectIdentity item, ObjectRuleSet rules, GameObject owner = null)
+        {
+            owner ??= item.gameObject;
+            var visual = owner.AddComponent<ObjectStateBinding>();
+            using (var state = new SerializedObject(visual))
+            {
+                state.FindProperty("targetId").stringValue = item.InstanceId;
+                state.ApplyModifiedPropertiesWithoutUndo();
+            }
+            using var binding = new SerializedObject(owner.AddComponent<ObjectBinding>());
+            binding.FindProperty("targetId").stringValue = item.InstanceId;
+            binding.FindProperty("ruleSet").objectReferenceValue = rules;
+            binding.FindProperty("visualBinding").objectReferenceValue = visual;
+            binding.ApplyModifiedPropertiesWithoutUndo();
         }
 
         [Test]
