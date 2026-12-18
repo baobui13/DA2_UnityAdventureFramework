@@ -1,3 +1,5 @@
+using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace DA2.AdventureFramework
@@ -8,8 +10,11 @@ namespace DA2.AdventureFramework
         [SerializeField] private SceneId sceneId;
         [SerializeField] private GameObject gameplayRoot;
 
+        [SerializeField] private Component[] bindings = Array.Empty<Component>();
+
         public SceneId SceneId => sceneId;
         public GameObject GameplayRoot => gameplayRoot;
+        public IReadOnlyList<Component> Bindings => Array.AsReadOnly(bindings ?? Array.Empty<Component>());
 
         public void InitializeTemplate(SceneId id, GameObject root)
         {

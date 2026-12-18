@@ -36,9 +36,14 @@ namespace DA2.AdventureFramework.Editor
 
         internal void AssignInitialEntry(SceneRegistration registration)
         {
-            scenes.Add(registration);
+            AddScene(registration);
             entrySceneId = registration.SceneId;
         }
+
+        internal void AddScene(SceneRegistration registration) => scenes.Add(registration);
+        internal void RemoveScene(SceneRegistration registration) => scenes.Remove(registration);
+        internal void ReplaceScene(SceneRegistration original, SceneRegistration replacement) =>
+            scenes[scenes.IndexOf(original)] = replacement;
     }
 
     [Serializable]

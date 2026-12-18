@@ -13,6 +13,8 @@ Use Unity 6.3 LTS or later. The primary development version is **6000.3.25f1**.
 
 Right-click empty canvas space and choose **New Scene** to create the next available numbered scene (`scene1`, `scene2`, and so on) in the scope folder. Its node appears at the click position. Right-click a node for **Open Additive**, **Rename**, **Position** (enter X/Y or snap to the grid), and **Delete Scene**. Deletion asks for confirmation and moves the actual scene asset to the trash.
 
+Select **Register Scene** to add a scene to the game's content. Open it additively and choose **Setup Gameplay Scene** to configure an inactive gameplay root and its bindings. Choose **Edit Scene Art** to enable the root while editing. Choose **Prepare for Play** and save the scene to persist the inactive root. Use **Relink Scene** on a missing scene to keep its gameplay ID and select a replacement asset.
+
 To draw a presentation link, use **Presentation Link → Start Here** on the source node and **Connect Here** on the destination node. Select a line to inspect it or select **In/Out** on a collapsed group to choose among its links. **Hide Scene Node** hides a scene from the graph, and **Hidden** shows it again.
 
 Each workspace saves group sizes, collapsed state and presentation links. Pan, zoom and Snap are personal view preferences.

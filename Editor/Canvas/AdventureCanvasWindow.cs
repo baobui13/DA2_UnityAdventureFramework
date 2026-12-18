@@ -679,8 +679,7 @@ namespace DA2.AdventureFramework.Editor
             name.AddToClassList("adventure-inspector-action");
             var rename = new Button(() => Run(() =>
             {
-                SceneAssetCommands.Rename(ResolveSelected(), name.value);
-                Refresh();
+                ShowSceneResult(SceneAssetCommands.Rename(ResolveSelected().UnityGuid, name.value));
             })) { text = "Rename Scene" };
             var open = new Button(() => Run(() => SceneAssetCommands.Open(ResolveSelected())))
                 { text = "Open Additive" };
@@ -693,6 +692,16 @@ namespace DA2.AdventureFramework.Editor
             inspector.Add(name);
             inspector.Add(rename);
             inspector.Add(open);
+            var move = new ObjectField("Move to folder") { objectType = typeof(DefaultAsset), allowSceneObjects = false };
+            move.SetEnabled(editable);
+            move.RegisterValueChangedCallback(evt =>
+            {
+                if (evt.newValue)
+                    Run(() => ShowSceneResult(SceneAssetCommands.Move(node.SceneGuid, AssetDatabase.GetAssetPath(evt.newValue))));
+                move.SetValueWithoutNotify(null);
+            });
+            inspector.Add(move);
+            DrawGameplaySceneActions(node);
             var objects = new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))))
                 { text = "Objects" };
             objects.SetEnabled(node.Status == SceneStatus.Available);
@@ -721,6 +730,74 @@ namespace DA2.AdventureFramework.Editor
             inspector.Add(position);
             inspector.Add(new Button(() => Run(() => SetNodePosition(node, position.value)))
                 { text = "Apply Position" });
+        }
+
+        private void DrawGameplaySceneActions(SceneNode node)
+        {
+            GameConfig game = workspace.Game;
+            if (!game || !SceneAssetCommands.CanEdit)
+                return;
+
+            var registration = game.Scenes.FirstOrDefault(scene => scene?.UnityGuid == node.SceneGuid);
+            if (registration == null)
+            {
+                if (node.Status == SceneStatus.Available)
+                    inspector.Add(new Button(() => Run(() => ShowSceneResult(GameplaySceneCommands.Register(game, node.SceneGuid))))
+                        { text = "Register Scene" });
+                return;
+            }
+
+            inspector.Add(new Label(registration.DisplayName + " · Registered Scene"));
+            var unregister = new Button(() => Run(() => ShowSceneResult(
+                GameplaySceneCommands.Unregister(game, registration.SceneId)))) { text = "Unregister Scene" };
+            unregister.SetEnabled(registration.SceneId != game.EntrySceneId);
+            inspector.Add(unregister);
+
+            if (node.Status == SceneStatus.Missing)
+            {
+                var replacement = new ObjectField("Replacement scene")
+                    { objectType = typeof(SceneAsset), allowSceneObjects = false };
+                inspector.Add(replacement);
+                inspector.Add(new Button(() => Run(() =>
+                {
+                    string path = AssetDatabase.GetAssetPath(replacement.value);
+                    string guid = AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets);
+                    ShowSceneResult(GameplaySceneCommands.Relink(game, registration.SceneId, guid,
+                        (original, target) => EditorUtility.DisplayDialog("Relink Scene",
+                            $"Keep the ID for {original.DisplayName} and link it to {target.Path}?",
+                            "Relink Scene", "Cancel")));
+                })) { text = "Relink Scene" });
+                return;
+            }
+
+            if (node.Status == SceneStatus.OutsideScope)
+                inspector.Add(new Button(() => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(node.SceneGuid))))
+                    { text = "Open Additive" });
+            var root = new ObjectField("Gameplay root") { objectType = typeof(GameObject), allowSceneObjects = true };
+            bool loaded = SceneCatalog.Resolve(node.SceneGuid, workspace.Folder).OpenStatus == SceneOpenStatus.Loaded;
+            root.SetEnabled(loaded);
+            inspector.Add(root);
+            var setup = new Button(() => Run(() => ShowSceneResult(GameplaySceneCommands.Setup(game, node.SceneGuid,
+                root.value as GameObject)))) { text = "Setup Gameplay Scene" };
+            setup.SetEnabled(loaded);
+            inspector.Add(setup);
+
+            foreach (bool editArt in new[] { true, false })
+            {
+                var mode = new Button(() => Run(() => ShowSceneResult(
+                    GameplaySceneCommands.SetArtMode(game, node.SceneGuid, editArt))))
+                    { text = editArt ? "Edit Scene Art" : "Prepare for Play" };
+                mode.SetEnabled(loaded);
+                inspector.Add(mode);
+            }
+        }
+
+        private void ShowSceneResult<T>(CommandResult<T> result)
+        {
+            if (result.Status is CommandStatus.Success or CommandStatus.PartialSuccess)
+                Refresh();
+            if (result.Diagnostic != null)
+                message.text = result.Diagnostic.Message;
         }
 
         private void PopulateContextMenu(DropdownMenu menu, ICanvasNode item, Vector2 graphPosition)
@@ -755,6 +832,8 @@ namespace DA2.AdventureFramework.Editor
 
             menu.AppendAction("Open Additive",
                 _ => Run(() => SceneAssetCommands.Open(ResolveScene(node.SceneGuid))), sceneActionStatus);
+            menu.AppendAction("Open Additive and Set Active",
+                _ => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(node.SceneGuid, makeActive: true))), sceneActionStatus);
             menu.AppendAction("Objects", _ => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))),
                 node.Status == SceneStatus.Available ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
             menu.AppendAction(node.Collapsed ? "Expand Scene" : "Collapse Scene",
@@ -810,25 +889,29 @@ namespace DA2.AdventureFramework.Editor
         private void CreateSceneAt(Vector2 graphPosition)
         {
             string folder = workspace.Folder;
-            selectedGuid = SceneAssetCommands.CreateNumbered(folder);
-            workspace.Reconcile(folder, selectedGuid, graphPosition);
-            Refresh();
+            var created = SceneAssetCommands.CreateNumberedScene(folder);
+            if (created.Status == CommandStatus.Success)
+            {
+                selectedGuid = created.Value;
+                workspace.Reconcile(folder, selectedGuid, graphPosition);
+            }
+            ShowSceneResult(created);
         }
 
         private void DeleteScene(string guid)
         {
             SceneInfo scene = ResolveScene(guid);
-            if (!EditorUtility.DisplayDialog("Delete Scene",
-                    $"Move this scene asset to the trash?\n\n{scene.Path}",
-                    "Move to Trash", "Cancel") || !SceneAssetCommands.MoveToTrash(scene))
-            {
-                return;
-            }
-
-            workspace.ForgetDeletedScene(guid);
-            if (selectedGuid == guid)
-                selectedGuid = null;
-            Refresh();
+            var affected = workspace.Game?.Scenes.FirstOrDefault(item => item?.UnityGuid == guid);
+            int links = workspace.PresentationEdges.Count(edge =>
+                edge.From.NodeId == workspace.Find(guid)?.NodeId || edge.To.NodeId == workspace.Find(guid)?.NodeId);
+            string impact = affected == null ? "This scene has no game registration."
+                : affected.SceneId == workspace.Game.EntrySceneId
+                    ? "This is the game entry scene. Its registration will point to a missing asset."
+                    : $"The registration for {affected.DisplayName} will point to a missing asset.";
+            ShowSceneResult(SceneAssetCommands.Trash(scene.UnityGuid, current =>
+                EditorUtility.DisplayDialog("Move Scene to Trash",
+                    $"Move {current.Path} to the trash?\n\n{impact}\nCanvas links retained: {links}.",
+                    "Move to Trash", "Cancel")));
         }
 
         private void ChangeScope(UnityEngine.Object folder)
@@ -871,11 +954,14 @@ namespace DA2.AdventureFramework.Editor
                 if (!path.StartsWith(folder + "/", StringComparison.Ordinal))
                     throw new InvalidOperationException("Save the scene inside the selected scene folder.");
 
-                selectedGuid = SceneAssetCommands.Create(
+                var created = SceneAssetCommands.CreateScene(
                     System.IO.Path.GetDirectoryName(path).Replace('\\', '/'),
                     System.IO.Path.GetFileNameWithoutExtension(path));
-                Refresh();
-                viewport.Frame(workspace.Nodes);
+                if (created.Status == CommandStatus.Success)
+                    selectedGuid = created.Value;
+                ShowSceneResult(created);
+                if (created.Status == CommandStatus.Success)
+                    viewport.Frame(workspace.Nodes);
             });
         }
 
