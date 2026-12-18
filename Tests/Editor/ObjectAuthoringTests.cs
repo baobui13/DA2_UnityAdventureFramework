@@ -20,8 +20,14 @@ namespace DA2.AdventureFramework.Editor.Tests
             previousActive = SceneManager.GetActiveScene();
             folder = AssetDatabase.GUIDToAssetPath(
                 AssetDatabase.CreateFolder("Assets", "__DA2ObjectTests_" + Guid.NewGuid().ToString("N")));
-            kitchen = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
-            hall = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Additive);
+            kitchen = OpenFixture("Kitchen");
+            hall = OpenFixture("Hall");
+        }
+
+        private Scene OpenFixture(string name)
+        {
+            string guid = SceneAssetCommands.Create(folder, name);
+            return EditorSceneManager.OpenScene(AssetDatabase.GUIDToAssetPath(guid), OpenSceneMode.Additive);
         }
 
         [TearDown]
@@ -89,12 +95,12 @@ namespace DA2.AdventureFramework.Editor.Tests
             var kitchenGraph = ObjectGraphNode.Build(workspace, "kitchen", ObjectAuthoring.ListSceneObjects(kitchen));
             var hallGraph = ObjectGraphNode.Build(workspace, "hall", ObjectAuthoring.ListSceneObjects(hall));
 
-            Assert.That(kitchenGraph, Has.Count.EqualTo(1));
+            Assert.That(kitchenGraph.Count, Is.EqualTo(1));
             Assert.That(kitchenGraph[0].Object, Is.EqualTo(door));
             Assert.That(kitchenGraph[0].Title, Is.EqualTo("GardenDoor"));
             Assert.That(kitchenGraph[0].Layout, Is.EqualTo(layout));
             Assert.That(door.transform.position, Is.EqualTo(worldPosition));
-            Assert.That(hallGraph, Has.Count.EqualTo(1));
+            Assert.That(hallGraph.Count, Is.EqualTo(1));
             Assert.That(hallGraph[0].Object, Is.EqualTo(hallDoor));
             Assert.That(hallGraph[0].Layout, Is.Not.EqualTo(layout));
 
@@ -104,7 +110,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             serialized.ApplyModifiedProperties();
             var conflictingGraph = ObjectGraphNode.Build(workspace, "kitchen", ObjectAuthoring.ListSceneObjects(kitchen));
 
-            Assert.That(conflictingGraph, Has.Count.EqualTo(2));
+            Assert.That(conflictingGraph.Count, Is.EqualTo(2));
             Assert.That(conflictingGraph[0].ViewKey, Is.Not.EqualTo(conflictingGraph[1].ViewKey));
             Assert.That(conflictingGraph[0].CanEditLayout || conflictingGraph[1].CanEditLayout, Is.False);
             Assert.That(workspace.TryGetObjectLayout("kitchen", door.InstanceId, out Rect saved), Is.True);
@@ -155,7 +161,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(EditorSceneManager.SaveScene(kitchen, scenePath), Is.True);
             string guid = AssetDatabase.AssetPathToGUID(scenePath);
             var nodes = ObjectGraphNode.Build(workspace, guid, ObjectAuthoring.ListSceneObjects(kitchen));
-            Assert.That(nodes, Has.Count.EqualTo(2));
+            Assert.That(nodes.Count, Is.EqualTo(2));
             Assert.That(nodes[1].Target, Is.EqualTo(child));
             Assert.That(nodes[1].Object, Is.Null);
             Assert.That(nodes[1].CanEditLayout, Is.True);

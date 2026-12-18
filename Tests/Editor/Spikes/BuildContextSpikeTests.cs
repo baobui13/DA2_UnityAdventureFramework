@@ -7,9 +7,7 @@ using UnityEditor;
 using UnityEditor.Build;
 using UnityEditor.Build.Profile;
 using UnityEditor.Build.Reporting;
-using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace DA2.AdventureFramework.Editor.Tests.Spikes
 {
@@ -142,25 +140,9 @@ namespace DA2.AdventureFramework.Editor.Tests.Spikes
 
         private static string SaveScene(string folder, string name)
         {
-            var current = SceneManager.GetActiveScene();
-            // Test Framework can start Edit Mode in a clean Untitled scene with default objects.
-            var replaceEmpty = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(current.path) &&
-                !current.isDirty;
-            var mode = replaceEmpty ? NewSceneMode.Single : NewSceneMode.Additive;
-            var scene = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, mode);
-            try
-            {
-                var path = $"{folder}/{name}.unity";
-                Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
-                return path;
-            }
-            finally
-            {
-                if (replaceEmpty)
-                    EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
-                else
-                    EditorSceneManager.CloseScene(scene, true);
-            }
+            var created = SceneAssetCommands.CreateScene(folder, name);
+            Assert.That(created.Status, Is.EqualTo(CommandStatus.Success), created.Diagnostic?.Message);
+            return AssetDatabase.GUIDToAssetPath(created.Value);
         }
 
         private static BuildProfile CreateLinuxProfile(string folder, string name)
