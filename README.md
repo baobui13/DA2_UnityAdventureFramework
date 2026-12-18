@@ -25,9 +25,9 @@ To discover the package's Edit Mode tests when installed from a local path, enab
 
 Select a Scene Node in the Adventure Canvas and choose **Objects** from its inspector or context menu.
 
-1. Choose **New Prefab** to save an empty prefab under `Assets/`, or select an existing prefab.
+1. Choose **New Prefab** to save an empty prefab under `Assets/`, or use **Browse Prefabs** to select an existing prefab or variant.
 2. Use **Edit Prefab** to add shared components in Prefab Mode. Return to the scene, and choose **Open Scene Additive** if the destination is closed.
-3. Enter an optional instance name and choose **Place Object**. The instance is created in the scene selected from the Canvas. Save that scene to persist the placement.
+3. Enter an optional instance name and choose **Place Object**. In a game workspace, register the selected scene and run **Setup Gameplay Scene** before placing. The instance goes under that scene's gameplay root, with its own ID and prefab overrides. Save the destination scene to persist the placement.
 4. Select an object in the list to locate it in the Hierarchy. Edit Unity components in the Inspector, or use **Rename**, **Duplicate Object**, and **Delete Object** in the Objects window. Use **Assign New ID** on a chosen copy if an external duplication created a conflict.
 
 Click **+** in a Scene Node header or choose **Expand Scene** to see its Object Nodes inside that Scene Node. Click **−** to collapse it. More than one scene can stay expanded. Use **Open Additive** on a closed scene to load its objects.

@@ -12,6 +12,7 @@ namespace DA2.AdventureFramework.Editor
     internal sealed class AdventureObjectsWindow : EditorWindow
     {
         [SerializeField] private string sceneGuid;
+        [SerializeField] private GameConfig game;
         [SerializeField] private GameObject selectedPrefab;
         [SerializeField] private AdventureObjectIdentity selectedObject;
 
@@ -26,13 +27,14 @@ namespace DA2.AdventureFramework.Editor
         private VisualElement details;
         private HelpBox error;
 
-        public static void Open(SceneInfo scene, AdventureObjectIdentity selection = null)
+        public static void Open(SceneInfo scene, AdventureObjectIdentity selection = null, GameConfig game = null)
         {
             var window = GetWindow<AdventureObjectsWindow>("Adventure Objects");
             window.minSize = new Vector2(380, 340);
             if (selection || window.sceneGuid != scene.Guid)
                 window.selectedObject = selection;
             window.sceneGuid = scene.Guid;
+            window.game = game;
             window.Refresh();
         }
 
@@ -84,11 +86,9 @@ namespace DA2.AdventureFramework.Editor
             var prefabActions = new VisualElement();
             prefabActions.style.flexDirection = FlexDirection.Row;
             newPrefab = new Button(() => Run(CreatePrefab)) { text = "New Prefab" };
-            editPrefab = new Button(() => Run(() =>
-            {
-                ObjectAuthoring.ValidatePrefabAsset(selectedPrefab);
-                PrefabStageUtility.OpenPrefab(AssetDatabase.GetAssetPath(selectedPrefab));
-            })) { text = "Edit Prefab" };
+            editPrefab = new Button(() => Run(() => ObjectAuthoring.EditPrefab(PrefabCatalog.GetReference(selectedPrefab))))
+                { text = "Edit Prefab" };
+            prefabActions.Add(new Button(BrowsePrefabs) { text = "Browse Prefabs" });
             prefabActions.Add(newPrefab);
             prefabActions.Add(editPrefab);
             root.Add(prefabActions);
@@ -97,7 +97,9 @@ namespace DA2.AdventureFramework.Editor
             root.Add(instanceName);
             placeObject = new Button(() => Run(() =>
             {
-                selectedObject = ObjectAuthoring.Place(selectedPrefab, GetLoadedScene(), instanceName.value);
+                selectedObject = game
+                    ? ObjectAuthoring.Place(PrefabCatalog.GetReference(selectedPrefab), game, sceneGuid, instanceName.value)
+                    : ObjectAuthoring.Place(selectedPrefab, GetLoadedScene(), instanceName.value);
                 instanceName.value = string.Empty;
                 SelectInHierarchy(selectedObject);
             })) { text = "Place Object" };
@@ -125,6 +127,23 @@ namespace DA2.AdventureFramework.Editor
             return info.Status == SceneStatus.Available ? SceneManager.GetSceneByPath(info.Path) : default;
         }
 
+        private void BrowsePrefabs()
+        {
+            var menu = new GenericMenu();
+            foreach (var item in PrefabCatalog.Read())
+            {
+                menu.AddItem(new GUIContent(item.Path["Assets/".Length..]), false, () => Run(() =>
+                {
+                    selectedPrefab = PrefabCatalog.Resolve(item.Reference);
+                    if (!selectedPrefab)
+                        throw new InvalidOperationException("The selected prefab asset is unavailable.");
+                }));
+            }
+            if (menu.GetItemCount() == 0)
+                menu.AddDisabledItem(new GUIContent("No prefabs under Assets"));
+            menu.ShowAsContext();
+        }
+
         private void CreatePrefab()
         {
             string path = EditorUtility.SaveFilePanelInProject(
@@ -143,7 +162,7 @@ namespace DA2.AdventureFramework.Editor
 
             SceneInfo info = GetSceneInfo();
             Scene scene = info.Status == SceneStatus.Available ? SceneManager.GetSceneByPath(info.Path) : default;
-            bool loaded = scene.IsValid() && scene.isLoaded;
+            bool loaded = SceneCatalog.IsLoadedScene(scene);
             bool editable = !EditorApplication.isPlayingOrWillChangePlaymode;
             sceneLabel.text = info.Status == SceneStatus.Available
                 ? $"Scene: {info.Name}{(loaded ? "" : " (closed)")}"
@@ -153,7 +172,7 @@ namespace DA2.AdventureFramework.Editor
             openScene.SetEnabled(editable && info.Status == SceneStatus.Available);
             newPrefab.SetEnabled(editable);
             editPrefab.SetEnabled(editable && selectedPrefab);
-            placeObject.SetEnabled(editable && loaded && selectedPrefab);
+            placeObject.SetEnabled(editable && loaded && selectedPrefab && PrefabStageUtility.GetCurrentPrefabStage() == null);
             prefabField.SetValueWithoutNotify(selectedPrefab);
 
             var objects = ObjectAuthoring.List(scene);

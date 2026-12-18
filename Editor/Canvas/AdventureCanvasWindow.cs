@@ -641,7 +641,7 @@ namespace DA2.AdventureFramework.Editor
             delete.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
             inspector.Add(duplicate);
             inspector.Add(delete);
-            inspector.Add(new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), node.Object)))
+            inspector.Add(new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), node.Object, workspace.Game)))
                 { text = "Manage Objects" });
         }
 
@@ -751,7 +751,7 @@ namespace DA2.AdventureFramework.Editor
             });
             inspector.Add(move);
             DrawGameplaySceneActions(node);
-            var objects = new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))))
+            var objects = new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), game: workspace.Game)))
                 { text = "Objects" };
             objects.SetEnabled(node.Status == SceneStatus.Available);
             inspector.Add(objects);
@@ -863,7 +863,7 @@ namespace DA2.AdventureFramework.Editor
                 menu.AppendAction("Duplicate Object", _ => Run(() => DuplicateObject(objectNode)), editStatus);
                 menu.AppendAction("Delete Object…", _ => Run(() => DeleteObject(objectNode)), editStatus);
                 menu.AppendAction("Manage Objects", _ => Run(() =>
-                    AdventureObjectsWindow.Open(ResolveScene(objectNode.SceneGuid), objectNode.Object)));
+                    AdventureObjectsWindow.Open(ResolveScene(objectNode.SceneGuid), objectNode.Object, workspace.Game)));
                 AddPresentationLinkActions(menu, item);
                 return;
             }
@@ -887,7 +887,7 @@ namespace DA2.AdventureFramework.Editor
                 _ => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(ResolveScene(node.SceneGuid).UnityGuid))), sceneActionStatus);
             menu.AppendAction("Open Additive and Set Active",
                 _ => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(node.SceneGuid, makeActive: true))), sceneActionStatus);
-            menu.AppendAction("Objects", _ => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))),
+            menu.AppendAction("Objects", _ => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), game: workspace.Game)),
                 node.Status == SceneStatus.Available ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
             menu.AppendAction(node.Collapsed ? "Expand Scene" : "Collapse Scene",
                 _ => Run(() => ToggleScene(node.SceneGuid)),

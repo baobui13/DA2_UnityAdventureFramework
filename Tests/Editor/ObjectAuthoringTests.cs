@@ -44,6 +44,122 @@ namespace DA2.AdventureFramework.Editor.Tests
         }
 
         [Test]
+        public void CatalogTracksGuidAfterRenameAndRejectsDeletedOrAmbiguousPrefabPaths()
+        {
+            var first = ObjectAuthoring.CreatePrefab(folder + "/Door.prefab");
+            var reference = PrefabCatalog.GetReference(first);
+            Assert.That(PrefabCatalog.Read(folder).Count, Is.EqualTo(1));
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.CreatePrefab(folder + "/door.prefab"));
+            Assert.That(AssetDatabase.RenameAsset(AssetDatabase.GetAssetPath(first), "Gate"), Is.Empty);
+            Assert.That(AssetDatabase.GetAssetPath(PrefabCatalog.Resolve(reference)), Is.EqualTo(folder + "/Gate.prefab"));
+            Assert.That(AssetDatabase.DeleteAsset(folder + "/Gate.prefab"), Is.True);
+            Assert.That(PrefabCatalog.Resolve(reference), Is.Null);
+            Assert.That(PrefabCatalog.Read(folder), Is.Empty);
+        }
+
+        [Test]
+        public void CatalogPlacesVariantsAndRejectsIdentityOnPrefabAssets()
+        {
+            var source = ObjectAuthoring.CreatePrefab(folder + "/Door.prefab");
+            var instance = (GameObject)PrefabUtility.InstantiatePrefab(source, kitchen);
+            var variant = PrefabUtility.SaveAsPrefabAsset(instance, folder + "/DoorVariant.prefab", out bool saved);
+            UnityEngine.Object.DestroyImmediate(instance);
+            Assert.That(saved, Is.True);
+            Assert.That(PrefabUtility.GetPrefabAssetType(variant), Is.EqualTo(PrefabAssetType.Variant));
+            var identity = ObjectAuthoring.Place(variant, kitchen, "Variant Instance");
+            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(identity.gameObject), Is.EqualTo(variant));
+
+            string invalidPath = folder + "/Invalid.prefab";
+            var invalidRoot = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Prefab With Identity");
+            var inherited = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Child Identity");
+            inherited.transform.SetParent(invalidRoot.transform);
+            ObjectAuthoring.Register(inherited, kitchen);
+            var invalid = PrefabUtility.SaveAsPrefabAsset(invalidRoot, invalidPath, out saved);
+            UnityEngine.Object.DestroyImmediate(invalidRoot);
+            Assert.That(saved, Is.True);
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.Place(invalid, kitchen, null));
+            Assert.That(ObjectAuthoring.List(kitchen).Count, Is.EqualTo(1));
+        }
+
+        [Test]
+        public void PrefabStageIsExcludedFromGameplaySceneAndPlacement()
+        {
+            var prefab = ObjectAuthoring.CreatePrefab(folder + "/Door.prefab");
+            var reference = PrefabCatalog.GetReference(prefab);
+            ObjectAuthoring.EditPrefab(reference);
+            try
+            {
+                var stage = PrefabStageUtility.GetCurrentPrefabStage();
+                Assert.That(stage, Is.Not.Null);
+                Assert.That(stage.assetPath, Is.EqualTo(folder + "/Door.prefab"));
+                Assert.That(SceneCatalog.Resolve(reference.AssetGuid, folder).ScopeStatus, Is.EqualTo(SceneStatus.Missing));
+                Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.Place(prefab, stage.scene, null));
+            }
+            finally
+            {
+                StageUtility.GoToMainStage();
+            }
+        }
+
+        [Test]
+        public void GamePlacementTargetsInactiveGameplayRootAndPersistsInstanceOverrides()
+        {
+            var game = ScriptableObject.CreateInstance<GameConfig>();
+            game.Initialize("Kitchen Garden");
+            AssetDatabase.CreateAsset(game, folder + "/GameConfig.asset");
+            string kitchenGuid = AssetDatabase.AssetPathToGUID(kitchen.path);
+            string hallGuid = AssetDatabase.AssetPathToGUID(hall.path);
+            var prefab = ObjectAuthoring.CreatePrefab(folder + "/Door.prefab");
+            var reference = PrefabCatalog.GetReference(prefab);
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.Place(reference, game, kitchenGuid, null));
+            Assert.That(GameplaySceneCommands.Register(game, kitchenGuid).Status, Is.EqualTo(CommandStatus.Success));
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.Place(reference, game, kitchenGuid, null));
+            Assert.That(GameplaySceneCommands.Register(game, hallGuid).Status, Is.EqualTo(CommandStatus.Success));
+            Assert.That(GameplaySceneCommands.Setup(game, kitchenGuid).Status, Is.EqualTo(CommandStatus.Success));
+            Assert.That(GameplaySceneCommands.Setup(game, hallGuid).Status, Is.EqualTo(CommandStatus.Success));
+            var kitchenRoot = SceneEntry(kitchen).GameplayRoot;
+            var hallRoot = SceneEntry(hall).GameplayRoot;
+            Assert.That(SceneManager.SetActiveScene(hall), Is.True);
+            Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+            Assert.That(EditorSceneManager.SaveScene(hall), Is.True);
+
+            var backDoor = ObjectAuthoring.Place(reference, game, kitchenGuid, "Back Door");
+            var frontDoor = ObjectAuthoring.Place(reference, game, hallGuid, "Front Door");
+            string backId = backDoor.InstanceId;
+            Assert.That(backDoor.transform.parent, Is.EqualTo(kitchenRoot.transform));
+            Assert.That(frontDoor.transform.parent, Is.EqualTo(hallRoot.transform));
+            Assert.That(backId, Is.Not.EqualTo(frontDoor.InstanceId));
+            Assert.That(kitchen.isDirty && hall.isDirty, Is.True);
+            Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(hall));
+
+            Undo.PerformUndo();
+            Assert.That(ObjectAuthoring.List(hall), Is.Empty);
+            Assert.That(ObjectAuthoring.List(kitchen).Count, Is.EqualTo(1));
+            Undo.PerformRedo();
+            Assert.That(ObjectAuthoring.List(hall).Count, Is.EqualTo(1));
+
+            var position = new Vector3(4, 2, 0);
+            using (var edit = new SerializedObject(backDoor.transform))
+            {
+                edit.FindProperty("m_LocalPosition").vector3Value = position;
+                edit.ApplyModifiedProperties();
+            }
+            Assert.That(ObjectAuthoring.List(hall)[0].transform.localPosition, Is.EqualTo(Vector3.zero));
+            string path = kitchen.path;
+            Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+            Assert.That(EditorSceneManager.CloseScene(kitchen, true), Is.True);
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.Place(reference, game, kitchenGuid, null));
+            kitchen = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            var reopened = ObjectAuthoring.List(kitchen)[0];
+            Assert.That(reopened.InstanceId, Is.EqualTo(backId));
+            Assert.That(reopened.name, Is.EqualTo("Back Door"));
+            Assert.That(reopened.transform.localPosition, Is.EqualTo(position));
+            Assert.That(reopened.transform.parent, Is.EqualTo(SceneEntry(kitchen).GameplayRoot.transform));
+            Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(reopened.gameObject), Is.EqualTo(prefab));
+            Assert.That(prefab.GetComponent<AdventureObjectIdentity>(), Is.Null);
+        }
+
+        [Test]
         public void RegistryExposesSerializedDefaultsAndPresentationForLocalBinding()
         {
             var id = SceneId.New();
