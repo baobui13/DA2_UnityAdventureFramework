@@ -76,19 +76,15 @@ namespace DA2.AdventureFramework.Editor
     internal sealed class SceneAssetChanges : AssetPostprocessor
     {
         internal static event Action Changed;
-        private static bool queued;
-
         private static void OnPostprocessAllAssets(
             string[] imported, string[] deleted, string[] moved, string[] movedFrom, bool didDomainReload)
         {
-            if (queued || !(didDomainReload || imported.Any(IsSceneOrFolder) || deleted.Any(IsSceneOrFolder)
-                    || moved.Any(IsSceneOrFolder) || movedFrom.Any(IsSceneOrFolder)))
+            // Listeners only mark their projections dirty here.
+            if (didDomainReload || imported.Any(IsSceneOrFolder) || deleted.Any(IsSceneOrFolder)
+                || moved.Any(IsSceneOrFolder) || movedFrom.Any(IsSceneOrFolder))
             {
-                return;
+                Changed?.Invoke();
             }
-
-            queued = true;
-            EditorApplication.delayCall += Notify;
         }
 
         private static bool IsSceneOrFolder(string path)
@@ -101,10 +97,5 @@ namespace DA2.AdventureFramework.Editor
                 || !File.Exists(path);
         }
 
-        private static void Notify()
-        {
-            queued = false;
-            Changed?.Invoke();
-        }
     }
 }

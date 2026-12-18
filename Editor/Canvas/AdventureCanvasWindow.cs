@@ -19,6 +19,10 @@ namespace DA2.AdventureFramework.Editor
         private readonly Dictionary<string, IReadOnlyList<ObjectGraphNode>> objectGroups = new();
         private string selectedObjectKey;
         private bool refreshQueued;
+        private bool sceneRefreshPending;
+        private bool undoSavePending;
+        private int operationDepth;
+        private AdventureDiagnostic sceneCommandDiagnostic;
         private bool subscribed;
         private ISceneCatalog catalog;
         private string selectedEdgeId;
@@ -63,6 +67,8 @@ namespace DA2.AdventureFramework.Editor
 
         internal void Bind(CanvasWorkspace target, ISceneCatalog source)
         {
+            SaveUndoChanges();
+            undoSavePending = false;
             workspace = target;
             catalog = source;
             selectedGuid = null;
@@ -71,6 +77,7 @@ namespace DA2.AdventureFramework.Editor
             proxyEdgeIds = null;
             linkSourceId = null;
             expandedScenes.Clear();
+            sceneCommandDiagnostic = null;
             CreateGUI();
         }
 
@@ -79,7 +86,7 @@ namespace DA2.AdventureFramework.Editor
             if (subscribed)
                 return;
             subscribed = true;
-            SceneAssetChanges.Changed += Refresh;
+            SceneAssetChanges.Changed += QueueSceneRefresh;
             Undo.undoRedoPerformed += OnUndoRedo;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
             EditorApplication.hierarchyChanged += QueueObjectRefresh;
@@ -89,12 +96,15 @@ namespace DA2.AdventureFramework.Editor
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneClosed;
+            if (workspace)
+                QueueSceneRefresh();
         }
 
         private void OnDisable()
         {
             viewport?.LoseFocus();
             Unsubscribe();
+            SaveUndoChanges();
         }
 
         private void Unsubscribe()
@@ -102,15 +112,16 @@ namespace DA2.AdventureFramework.Editor
             if (!subscribed)
                 return;
             subscribed = false;
-            SceneAssetChanges.Changed -= Refresh;
+            SceneAssetChanges.Changed -= QueueSceneRefresh;
             Undo.undoRedoPerformed -= OnUndoRedo;
             EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
             EditorApplication.hierarchyChanged -= QueueObjectRefresh;
             Selection.selectionChanged -= OnHierarchySelection;
             ObjectChangeEvents.changesPublished -= OnObjectChanges;
             EditorApplication.projectChanged -= QueueObjectRefresh;
-            EditorApplication.delayCall -= RefreshObjects;
+            EditorApplication.delayCall -= ProcessRefresh;
             refreshQueued = false;
+            sceneRefreshPending = false;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneClosed -= OnSceneClosed;
             EditorSceneManager.sceneSaved -= OnSceneClosed;
@@ -168,7 +179,7 @@ namespace DA2.AdventureFramework.Editor
             viewport.NodeActivated += key =>
             {
                 if (workspace && workspace.Find(key)?.Status == SceneStatus.Available)
-                    Run(() => SceneAssetCommands.Open(ResolveScene(key)));
+                    Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(ResolveScene(key).UnityGuid)));
             };
             viewport.EdgeSelected += edge =>
             {
@@ -256,7 +267,9 @@ namespace DA2.AdventureFramework.Editor
                 viewport.Frame(workspace.Nodes);
         }
 
-        private void Refresh()
+        private void Refresh() => RefreshProjection();
+
+        private void RefreshProjection(string placedGuid = null, Vector2 placement = default)
         {
             if (!workspace || viewport == null)
                 return;
@@ -265,8 +278,15 @@ namespace DA2.AdventureFramework.Editor
             {
                 string folder = workspace.Folder;
                 bool valid = SceneCatalog.IsValidFolder(folder);
-                if (valid && !EditorApplication.isPlayingOrWillChangePlaymode)
-                    workspace.Reconcile(catalog, folder);
+                EditorApplication.delayCall -= ProcessRefresh;
+                refreshQueued = false;
+                sceneRefreshPending = false;
+
+                if (!EditorApplication.isPlayingOrWillChangePlaymode)
+                {
+                    workspace.Reconcile(catalog, folder, placedGuid, placement);
+                    SaveUndoChanges();
+                }
 
                 scope.SetValueWithoutNotify(valid && folder != "Assets"
                     ? AssetDatabase.LoadAssetAtPath<DefaultAsset>(folder)
@@ -274,7 +294,9 @@ namespace DA2.AdventureFramework.Editor
                 scope.label = folder == "Assets" ? "Scope: Assets" : "Scene folder";
                 scope.tooltip = valid ? folder : "Choose an existing folder under Assets.";
                 RefreshObjects();
-                if (!valid)
+                if (sceneCommandDiagnostic != null)
+                    message.text = sceneCommandDiagnostic.Message;
+                else if (!valid)
                     message.text = "Scene folder is missing. Choose a folder to resume synchronization.";
                 else if (!workspace.Nodes.Any(node => !workspace.IsHidden(node.SceneGuid)))
                     message.text = "No visible scene nodes. Create a scene or use Hidden to show one.";
@@ -300,11 +322,38 @@ namespace DA2.AdventureFramework.Editor
 
         private void QueueObjectRefresh()
         {
-            if (refreshQueued || !HasExpandedScene)
+            if (HasExpandedScene)
+                QueueRefresh();
+        }
+
+        private void QueueSceneRefresh()
+        {
+            sceneRefreshPending = true;
+            QueueRefresh();
+        }
+
+        private void QueueRefresh()
+        {
+            if (refreshQueued)
                 return;
 
             refreshQueued = true;
-            EditorApplication.delayCall += RefreshObjects;
+            EditorApplication.delayCall += ProcessRefresh;
+        }
+
+        private void ProcessRefresh()
+        {
+            refreshQueued = false;
+            if (operationDepth > 0)
+            {
+                QueueRefresh();
+                return;
+            }
+
+            if (sceneRefreshPending)
+                Refresh();
+            else
+                RefreshObjects();
         }
 
         private void OnObjectChanges(ref ObjectChangeEventStream changes)
@@ -334,8 +383,6 @@ namespace DA2.AdventureFramework.Editor
 
         private void RefreshObjects()
         {
-            EditorApplication.delayCall -= RefreshObjects;
-            refreshQueued = false;
             if (!workspace || viewport == null)
                 return;
 
@@ -673,6 +720,8 @@ namespace DA2.AdventureFramework.Editor
             path.AddToClassList("adventure-path");
             inspector.Add(path);
             inspector.Add(new Label(CanvasViewport.StatusText(node.Status)));
+            if (node.Status == SceneStatus.Missing)
+                inspector.Add(new Label("Restore the scene with its original .meta file or relink its registration."));
 
             var name = new TextField("Name") { value = node.Title };
             sceneNameField = name;
@@ -681,7 +730,7 @@ namespace DA2.AdventureFramework.Editor
             {
                 ShowSceneResult(SceneAssetCommands.Rename(ResolveSelected().UnityGuid, name.value));
             })) { text = "Rename Scene" };
-            var open = new Button(() => Run(() => SceneAssetCommands.Open(ResolveSelected())))
+            var open = new Button(() => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(ResolveSelected().UnityGuid))))
                 { text = "Open Additive" };
 
             bool editable = node.Status == SceneStatus.Available && SceneCatalog.IsValidFolder(workspace.Folder)
@@ -792,11 +841,15 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
-        private void ShowSceneResult<T>(CommandResult<T> result)
+        internal void ShowSceneResult<T>(CommandResult<T> result, string placedGuid = null, Vector2 placement = default)
         {
+            if (result.Status == CommandStatus.Cancelled)
+                return;
+
+            sceneCommandDiagnostic = result.Diagnostic;
             if (result.Status is CommandStatus.Success or CommandStatus.PartialSuccess)
-                Refresh();
-            if (result.Diagnostic != null)
+                RefreshProjection(placedGuid, placement);
+            else if (result.Diagnostic != null)
                 message.text = result.Diagnostic.Message;
         }
 
@@ -831,7 +884,7 @@ namespace DA2.AdventureFramework.Editor
                 : DropdownMenuAction.Status.Disabled;
 
             menu.AppendAction("Open Additive",
-                _ => Run(() => SceneAssetCommands.Open(ResolveScene(node.SceneGuid))), sceneActionStatus);
+                _ => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(ResolveScene(node.SceneGuid).UnityGuid))), sceneActionStatus);
             menu.AppendAction("Open Additive and Set Active",
                 _ => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(node.SceneGuid, makeActive: true))), sceneActionStatus);
             menu.AppendAction("Objects", _ => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid))),
@@ -891,11 +944,9 @@ namespace DA2.AdventureFramework.Editor
             string folder = workspace.Folder;
             var created = SceneAssetCommands.CreateNumberedScene(folder);
             if (created.Status == CommandStatus.Success)
-            {
                 selectedGuid = created.Value;
-                workspace.Reconcile(folder, selectedGuid, graphPosition);
-            }
-            ShowSceneResult(created);
+
+            ShowSceneResult(created, created.Status == CommandStatus.Success ? created.Value : null, graphPosition);
         }
 
         private void DeleteScene(string guid)
@@ -930,6 +981,7 @@ namespace DA2.AdventureFramework.Editor
 
                 Undo.RecordObject(workspace, "Change Adventure Scene Folder");
                 workspace.SetFolder(path);
+                Undo.FlushUndoRecordObjects();
                 workspace.Save();
                 Refresh();
             });
@@ -976,24 +1028,31 @@ namespace DA2.AdventureFramework.Editor
             return selected;
         }
 
+        private void SaveUndoChanges()
+        {
+            if (!undoSavePending || !workspace || EditorApplication.isPlayingOrWillChangePlaymode)
+                return;
+
+            AssetDatabase.SaveAssetIfDirty(workspace);
+            if (workspace.Game)
+                AssetDatabase.SaveAssetIfDirty(workspace.Game);
+            undoSavePending = false;
+        }
+
         private void OnUndoRedo()
         {
-            if (workspace)
-                AssetDatabase.SaveAssetIfDirty(workspace);
-
-            Refresh();
+            undoSavePending = true;
+            QueueSceneRefresh();
         }
 
-        private void OnPlayModeStateChanged(PlayModeStateChange state)
-        {
-            Refresh();
-        }
+        private void OnPlayModeStateChanged(PlayModeStateChange state) => QueueSceneRefresh();
 
-        private void OnSceneOpened(Scene _, OpenSceneMode mode) => QueueObjectRefresh();
-        private void OnSceneClosed(Scene _) => QueueObjectRefresh();
+        private void OnSceneOpened(Scene _, OpenSceneMode mode) => QueueRefresh();
+        private void OnSceneClosed(Scene _) => QueueRefresh();
 
         private void Run(Action operation)
         {
+            operationDepth++;
             try
             {
                 operation();
@@ -1003,6 +1062,10 @@ namespace DA2.AdventureFramework.Editor
                 message.text = error.Message;
                 if (error is not InvalidOperationException)
                     Debug.LogException(error);
+            }
+            finally
+            {
+                operationDepth--;
             }
         }
     }

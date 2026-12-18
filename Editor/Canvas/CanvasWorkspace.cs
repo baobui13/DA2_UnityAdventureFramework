@@ -102,18 +102,30 @@ namespace DA2.AdventureFramework.Editor
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
             bool changed = false;
 
-            var includeGuids = gameRef
-                ? existing.Keys.Concat(gameRef.Scenes.Where(scene => scene != null).Select(scene => scene.UnityGuid))
-                : existing.Keys.AsEnumerable();
+            var registrations = gameRef
+                ? gameRef.Scenes.Where(scene => scene != null && !string.IsNullOrEmpty(scene.UnityGuid))
+                    .GroupBy(scene => scene.UnityGuid, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.First(), StringComparer.OrdinalIgnoreCase)
+                : null;
+            var includeGuids = registrations == null ? existing.Keys.AsEnumerable()
+                : existing.Keys.Concat(registrations.Keys);
             foreach (var scene in catalog.Read(folder, includeGuids).Scenes)
             {
                 if (existing.TryGetValue(scene.UnityGuid, out var node))
-                    changed |= node.Update(scene);
-                else if (scene.ScopeStatus == SceneStatus.Available)
                 {
-                    nodes.Add(new SceneNode(scene, scene.UnityGuid == placedGuid ? placement : FindFreePosition()));
-                    changed = true;
+                    changed |= node.Update(scene);
+                    continue;
                 }
+
+                var registration = registrations?.GetValueOrDefault(scene.UnityGuid);
+                if (scene.ScopeStatus != SceneStatus.Available && registration == null)
+                    continue;
+
+                node = new SceneNode(scene, scene.UnityGuid == placedGuid ? placement : FindFreePosition(),
+                    registration?.DisplayName);
+                existing.Add(scene.UnityGuid, node);
+                nodes.Add(node);
+                changed = true;
             }
 
             if (changed)
@@ -152,7 +164,7 @@ namespace DA2.AdventureFramework.Editor
                 return false;
 
             Undo.IncrementCurrentGroup();
-            Undo.RegisterCompleteObjectUndo(this, edits.Length == 1 ? "Change Canvas Node Layout" : "Move Canvas Nodes");
+            Undo.RecordObject(this, edits.Length == 1 ? "Change Canvas Node Layout" : "Move Canvas Nodes");
             foreach (var edit in edits)
             {
                 if (edit.Node is SceneNode scene)
@@ -165,6 +177,7 @@ namespace DA2.AdventureFramework.Editor
                 else if (edit.Node is ObjectGraphNode child)
                     SetObjectLayout(child.SceneGuid, child.LayoutId, edit.Layout);
             }
+            Undo.FlushUndoRecordObjects();
             Save();
             Undo.IncrementCurrentGroup();
             return true;
@@ -190,11 +203,12 @@ namespace DA2.AdventureFramework.Editor
             if (existing != null)
                 return existing;
 
-            Undo.RegisterCompleteObjectUndo(this, "Connect Presentation Edge");
+            Undo.RecordObject(this, "Connect Presentation Edge");
             KeepEndpoint(from);
             KeepEndpoint(to);
             var edge = new CanvasEdge(Guid.NewGuid().ToString("N"), source, target, CanvasEdgeKind.Presentation);
             presentationEdges.Add(edge);
+            Undo.FlushUndoRecordObjects();
             Save();
             return edge;
         }
@@ -209,8 +223,9 @@ namespace DA2.AdventureFramework.Editor
         {
             if (!presentationEdges.Contains(edge))
                 return;
-            Undo.RegisterCompleteObjectUndo(this, "Remove Presentation Edge");
+            Undo.RecordObject(this, "Remove Presentation Edge");
             presentationEdges.Remove(edge);
+            Undo.FlushUndoRecordObjects();
             Save();
         }
 
@@ -262,17 +277,6 @@ namespace DA2.AdventureFramework.Editor
             else
                 entry.Layout = layout;
             return entry;
-        }
-
-        public void ForgetDeletedScene(string guid)
-        {
-            SceneNode node = Find(guid);
-            if (node == null)
-                return;
-
-            nodes.Remove(node);
-            hiddenSceneGuids.Remove(guid);
-            Save();
         }
 
         public void Save()
@@ -331,6 +335,7 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private string nodeId;
         [SerializeField] private string sceneGuid;
         [SerializeField] private string assetPath;
+        [SerializeField] private string fallbackTitle;
         [SerializeField] private Rect layout;
         [SerializeField] private SceneStatus status;
         [SerializeField] private Vector2 expandedSize;
@@ -351,14 +356,17 @@ namespace DA2.AdventureFramework.Editor
         internal void SetExpandedSize(Vector2 size) => expandedSize = size;
         public string SceneGuid => sceneGuid;
         public string AssetPath => assetPath;
-        public string Title => System.IO.Path.GetFileNameWithoutExtension(assetPath);
+        public string Title => string.IsNullOrEmpty(assetPath)
+            ? fallbackTitle ?? sceneGuid
+            : System.IO.Path.GetFileNameWithoutExtension(assetPath);
         public SceneStatus Status => status;
         public Rect Layout { get => layout; set => layout = value; }
 
-        public SceneNode(SceneInfo scene, Vector2 position)
+        public SceneNode(SceneInfo scene, Vector2 position, string fallbackTitle = null)
         {
             nodeId = Guid.NewGuid().ToString("N");
             sceneGuid = scene.Guid;
+            this.fallbackTitle = fallbackTitle;
             layout = new Rect(position, DefaultSize);
             Update(scene);
         }
