@@ -1,0 +1,16 @@
+using UnityEngine;
+
+namespace DA2.AdventureFramework
+{
+    [DisallowMultipleComponent]
+    public sealed class ObjectBinding : MonoBehaviour
+    {
+        [SerializeField] private string targetId;
+        [SerializeField] private ObjectRuleSet ruleSet;
+        [SerializeField] private ObjectStateBinding visualBinding;
+
+        public string TargetId => targetId;
+        public ObjectRuleSet RuleSet => ruleSet;
+        public ObjectStateBinding VisualBinding => visualBinding;
+    }
+}

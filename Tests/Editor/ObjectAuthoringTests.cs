@@ -44,6 +44,79 @@ namespace DA2.AdventureFramework.Editor.Tests
         }
 
         [Test]
+        public void RegistryExposesSerializedDefaultsAndPresentationForLocalBinding()
+        {
+            var id = SceneId.New();
+            var root = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Gameplay");
+            var entry = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Entry").AddComponent<AdventureSceneEntry>();
+            entry.InitializeTemplate(id, root);
+            var door = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Door");
+            door.transform.SetParent(root.transform);
+            var identity = ObjectAuthoring.Register(door, kitchen);
+            using (var data = new SerializedObject(identity))
+            {
+                data.FindProperty("authoredDefaults").FindPropertyRelative("state").FindPropertyRelative("value").stringValue = "Closed";
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            var presentation = door.AddComponent<ObjectStateBinding>();
+            using (var data = new SerializedObject(presentation))
+            {
+                data.FindProperty("targetId").stringValue = identity.InstanceId;
+                var map = data.FindProperty("presentationMap");
+                map.arraySize = 1;
+                var closed = map.GetArrayElementAtIndex(0);
+                closed.FindPropertyRelative("state").FindPropertyRelative("value").stringValue = "Closed";
+                closed.FindPropertyRelative("visible").boolValue = true;
+                closed.FindPropertyRelative("interactable").boolValue = false;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            var binding = door.AddComponent<ObjectBinding>();
+            using (var data = new SerializedObject(binding))
+            {
+                data.FindProperty("targetId").stringValue = identity.InstanceId;
+                data.FindProperty("visualBinding").objectReferenceValue = presentation;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            root.SetActive(false);
+            string instanceId = identity.InstanceId;
+            string path = kitchen.path;
+            Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+            Assert.That(EditorSceneManager.CloseScene(kitchen, true), Is.True);
+            kitchen = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+
+            Assert.That(SceneObjectRegistry.TryCreate(SceneEntry(kitchen), out var registry, out var error), Is.True, error?.Message);
+            Assert.That(registry.TryGet(instanceId, out var savedIdentity), Is.True);
+            Assert.That(registry.TryGetBinding(instanceId, out var savedBinding), Is.True);
+            Assert.That(registry.TryGetStateBinding(instanceId, out var savedPresentation), Is.True);
+            Assert.That(savedBinding.VisualBinding, Is.EqualTo(savedPresentation));
+            Assert.That(savedPresentation.TryGetPresentation(savedIdentity.AuthoredDefaults.State, out var mapped), Is.True);
+            Assert.That(mapped.Visible, Is.True);
+            Assert.That(mapped.Interactable, Is.False);
+            Assert.That(savedPresentation.TryGetPresentation(new ObjectStateKey("Open"), out _), Is.False);
+
+            var external = ObjectFactory.CreateGameObject(hall, HideFlags.None, "Collider in another scene", typeof(BoxCollider2D))
+                .GetComponent<BoxCollider2D>();
+            using (var data = new SerializedObject(savedPresentation))
+            {
+                var colliders = data.FindProperty("colliders2D");
+                colliders.arraySize = 1;
+                colliders.GetArrayElementAtIndex(0).objectReferenceValue = external;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+            Assert.That(savedPresentation.Colliders2D[0], Is.EqualTo(external));
+            Assert.That(SceneObjectRegistry.TryCreate(SceneEntry(kitchen), out registry, out var foreign), Is.False);
+            Assert.That(registry, Is.Null);
+            Assert.That(foreign.Code, Is.EqualTo("OBJECT_PRESENTATION_COMPONENT_INVALID"));
+        }
+
+        private static AdventureSceneEntry SceneEntry(Scene scene) =>
+            System.Array.Find(scene.GetRootGameObjects(), root => root.GetComponent<AdventureSceneEntry>())
+                .GetComponent<AdventureSceneEntry>();
+
+        [Test]
         public void PlacesObjectsInRequestedScenesAndKeepsPrefabReusable()
         {
             string path = folder + "/Door.prefab";

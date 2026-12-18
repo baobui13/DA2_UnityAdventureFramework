@@ -8,6 +8,9 @@ namespace DA2.AdventureFramework
     {
         [SerializeField, HideInInspector] private string instanceId = string.Empty;
 
+        [SerializeField] private ObjectAuthoredDefaults authoredDefaults;
+
         public string InstanceId => instanceId;
+        public ObjectAuthoredDefaults AuthoredDefaults => authoredDefaults;
     }
 }
