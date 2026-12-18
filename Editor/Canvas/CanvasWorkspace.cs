@@ -102,7 +102,10 @@ namespace DA2.AdventureFramework.Editor
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
             bool changed = false;
 
-            foreach (var scene in catalog.Read(folder, existing.Keys).Scenes)
+            var includeGuids = gameRef
+                ? existing.Keys.Concat(gameRef.Scenes.Where(scene => scene != null).Select(scene => scene.UnityGuid))
+                : existing.Keys.AsEnumerable();
+            foreach (var scene in catalog.Read(folder, includeGuids).Scenes)
             {
                 if (existing.TryGetValue(scene.UnityGuid, out var node))
                     changed |= node.Update(scene);

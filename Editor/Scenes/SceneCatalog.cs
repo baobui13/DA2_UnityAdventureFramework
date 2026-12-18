@@ -21,10 +21,13 @@ namespace DA2.AdventureFramework.Editor
             public SceneCatalogSnapshot Read(string scope, IEnumerable<string> includeGuids)
             {
                 var search = IsValidFolder(scope) ? AssetDatabase.FindAssets("t:Scene", new[] { scope }) : Array.Empty<string>();
-                var scenes = search.Concat(includeGuids ?? Enumerable.Empty<string>())
+                var references = new HashSet<string>(
+                    (includeGuids ?? Enumerable.Empty<string>()).Select(NormalizeGuid), StringComparer.Ordinal);
+                var scenes = search.Concat(references)
                     .Where(guid => !string.IsNullOrEmpty(guid))
                     .Distinct(StringComparer.Ordinal)
                     .Select(guid => Resolve(guid, scope))
+                    .Where(scene => scene.ScopeStatus == SceneStatus.Available || references.Contains(scene.UnityGuid))
                     .OrderBy(scene => scene.Path, StringComparer.Ordinal)
                     .ThenBy(scene => scene.UnityGuid, StringComparer.Ordinal)
                     .ToArray();
@@ -46,6 +49,7 @@ namespace DA2.AdventureFramework.Editor
 
         public static SceneInfo Resolve(string guid, string folder)
         {
+            guid = NormalizeGuid(guid);
             string path = string.IsNullOrEmpty(guid) ? string.Empty : AssetDatabase.GUIDToAssetPath(guid);
             if (!string.Equals(Path.GetExtension(path), ".unity", StringComparison.OrdinalIgnoreCase)
                 || !string.Equals(AssetDatabase.AssetPathToGUID(path, AssetPathToGUIDOptions.OnlyExistingAssets), guid, StringComparison.Ordinal)
@@ -58,10 +62,15 @@ namespace DA2.AdventureFramework.Editor
                 ? SceneStatus.Available
                 : SceneStatus.OutsideScope;
             Scene scene = SceneManager.GetSceneByPath(path);
-            var open = scene.IsValid() && scene.isLoaded && !EditorSceneManager.IsPreviewScene(scene)
-                && PrefabStageUtility.GetCurrentPrefabStage()?.scene != scene;
+            bool open = IsLoadedScene(scene);
             return new SceneInfo(guid, path, status, open ? SceneOpenStatus.Loaded : SceneOpenStatus.Unloaded);
         }
+        internal static bool IsLoadedScene(Scene scene) => scene.IsValid() && scene.isLoaded
+            && !EditorSceneManager.IsPreviewScene(scene) && PrefabStageUtility.GetCurrentPrefabStage()?.scene != scene;
+
+        private static string NormalizeGuid(string guid) =>
+            Guid.TryParseExact(guid, "N", out var parsed) ? parsed.ToString("N") : guid;
+
     }
 
     internal sealed class SceneAssetChanges : AssetPostprocessor
