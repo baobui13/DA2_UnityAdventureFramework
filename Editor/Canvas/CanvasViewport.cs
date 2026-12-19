@@ -54,12 +54,14 @@ namespace DA2.AdventureFramework.Editor
         internal const float MinimumZoom = 0.25f;
         internal const float MaximumZoom = 2f;
         internal const float GridSpacing = 16f;
+        private const int EdgesPerMesh = 32;
         private static readonly Vector2 MinimumNodeSize = new(120, 64);
         private static readonly Vector2 FrameInset = new(32, 96);
         private static readonly Vector2 FramePadding = new(32, 32);
 
         private readonly VisualElement content = new();
         private readonly VisualElement edgeLayer = new();
+        private readonly List<VisualElement> edgeMeshes = new();
         private readonly VisualElement marquee = new();
         private readonly Dictionary<string, Card> cards = new(StringComparer.Ordinal);
         private readonly HashSet<string> selection = new(StringComparer.Ordinal);
@@ -67,6 +69,7 @@ namespace DA2.AdventureFramework.Editor
         private readonly List<CanvasEdgeVisual> visuals = new();
         private readonly Dictionary<string, string> proxies = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<CanvasEdge>> proxyEdges = new(StringComparer.Ordinal);
+        private readonly HashSet<Card> resizedFrames = new();
         private IReadOnlyList<CanvasEdge> edges = Array.Empty<CanvasEdge>();
         private (Card card, Rect layout)[] moving = Array.Empty<(Card, Rect)>();
         private CanvasLayoutChange[] preview = Array.Empty<CanvasLayoutChange>();
@@ -108,7 +111,6 @@ namespace DA2.AdventureFramework.Editor
             Add(content);
             edgeLayer.AddToClassList("adventure-content");
             edgeLayer.pickingMode = PickingMode.Ignore;
-            edgeLayer.generateVisualContent += DrawEdges;
             content.Add(edgeLayer);
 
             marquee.AddToClassList("adventure-marquee");
@@ -206,7 +208,12 @@ namespace DA2.AdventureFramework.Editor
             var card = new Card
             {
                 Node = node, Parent = parent, Offset = offset, Expanded = expanded,
-                Element = new VisualElement { userData = node, focusable = true }
+                Element = new VisualElement
+                {
+                    userData = node,
+                    focusable = true,
+                    usageHints = expanded ? UsageHints.GroupTransform : UsageHints.DynamicTransform
+                }
             };
             var element = card.Element;
             element.AddToClassList("adventure-node");
@@ -272,8 +279,15 @@ namespace DA2.AdventureFramework.Editor
 
         internal void SetSelectedEdge(string id)
         {
+            if (selectedEdge == id)
+                return;
+            int previous = selectedEdge == null ? -1 : visuals.FindIndex(visual => visual.Edge.EdgeId == selectedEdge);
             selectedEdge = id;
-            edgeLayer.MarkDirtyRepaint();
+            if (previous >= 0)
+                RepaintEdgeMesh(previous);
+            int current = id == null ? -1 : visuals.FindIndex(visual => visual.Edge.EdgeId == id);
+            if (current >= 0)
+                RepaintEdgeMesh(current);
         }
 
         private void ChooseNode(string key, bool extend, bool keepSelected)
@@ -479,8 +493,10 @@ namespace DA2.AdventureFramework.Editor
         private void UpdateNodePreview(Vector2 cursor)
         {
             Vector2 delta = (cursor - start) / zoom;
-            preview = new CanvasLayoutChange[moving.Length];
-            var resizedFrames = new HashSet<Card>();
+            if (preview.Length != moving.Length)
+                preview = new CanvasLayoutChange[moving.Length];
+            resizedFrames.Clear();
+            bool geometryChanged = false;
             for (int i = 0; i < moving.Length; i++)
             {
                 var (card, initial) = moving[i];
@@ -498,21 +514,28 @@ namespace DA2.AdventureFramework.Editor
                     if (Snap)
                         display.position = SnapPoint(display.position - card.Offset) + card.Offset;
                     if (card.Parent != null)
-                    {
                         display.position = Vector2.Max(display.position, FrameInset);
-                        resizedFrames.Add(card.Parent);
-                    }
                 }
 
-                if (card.Parent != null && gesture == Gesture.Resize)
-                    resizedFrames.Add(card.Parent);
                 var model = display;
                 model.position -= card.Offset;
                 bool expandedResize = card.Expanded && gesture == Gesture.Resize;
                 if (card.Expanded && !expandedResize)
                     model.size = card.Node.Layout.size;
                 preview[i] = new CanvasLayoutChange(card.Node, model, expandedResize);
-                ApplyLayout(card, display);
+                if (card.Display.Equals(display))
+                    continue;
+                geometryChanged = true;
+                if (card.Parent != null)
+                    resizedFrames.Add(card.Parent);
+                if (gesture == Gesture.Move)
+                {
+                    card.Display = display;
+                    Vector2 translation = display.position - initial.position;
+                    card.Element.style.translate = new Translate(translation.x, translation.y);
+                }
+                else
+                    ApplyLayout(card, display);
             }
 
             foreach (var parent in resizedFrames)
@@ -524,7 +547,8 @@ namespace DA2.AdventureFramework.Editor
                 bounds.size = Vector2.Max(size, ((SceneNode)parent.Node).ExpandedSize);
                 ApplyLayout(parent, bounds);
             }
-            RebuildEdges();
+            if (geometryChanged)
+                RebuildEdges();
         }
 
         private static Vector2 SnapPoint(Vector2 value) =>
@@ -590,10 +614,16 @@ namespace DA2.AdventureFramework.Editor
 
             var changes = preview;
             preview = Array.Empty<CanvasLayoutChange>();
+            resizedFrames.Clear();
             var previous = moving;
             moving = Array.Empty<(Card, Rect)>();
             if (commit && changes.Length > 0)
+            {
+                if (kind == Gesture.Move)
+                    foreach (var (card, _) in previous)
+                        ApplyLayout(card, card.Display);
                 LayoutCommitted?.Invoke(changes);
+            }
             else if (previous.Length > 0)
             {
                 foreach (var (card, layout) in previous)
@@ -660,11 +690,57 @@ namespace DA2.AdventureFramework.Editor
             foreach (var card in cards.Values)
                 if (!string.IsNullOrEmpty(card.Node.NodeId) && !card.Node.HasWarning)
                     anchors[card.Node.NodeId] = card.World;
-            visuals.Clear();
+            int index = 0;
             foreach (var edge in edges)
+            {
                 if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual))
-                    visuals.Add(visual);
-            edgeLayer.MarkDirtyRepaint();
+                {
+                    if (index == visuals.Count)
+                    {
+                        visuals.Add(visual);
+                        RepaintEdgeMesh(index);
+                    }
+                    else
+                    {
+                        var previous = visuals[index];
+                        if (previous.Edge != visual.Edge || !previous.From.Equals(visual.From) ||
+                            !previous.To.Equals(visual.To) || previous.MissingFrom != visual.MissingFrom ||
+                            previous.MissingTo != visual.MissingTo)
+                            RepaintEdgeMesh(index);
+                        visuals[index] = visual;
+                    }
+                    index++;
+                }
+            }
+            if (index < visuals.Count)
+            {
+                visuals.RemoveRange(index, visuals.Count - index);
+                RepaintEdgeMesh(index);
+            }
+
+            int requiredMeshes = (visuals.Count + EdgesPerMesh - 1) / EdgesPerMesh;
+            while (edgeMeshes.Count > requiredMeshes)
+            {
+                int last = edgeMeshes.Count - 1;
+                edgeMeshes[last].RemoveFromHierarchy();
+                edgeMeshes.RemoveAt(last);
+            }
+            while (edgeMeshes.Count < requiredMeshes)
+            {
+                int firstEdge = edgeMeshes.Count * EdgesPerMesh;
+                var mesh = new VisualElement { pickingMode = PickingMode.Ignore };
+                mesh.AddToClassList("adventure-content");
+                mesh.generateVisualContent += context => DrawEdges(context, firstEdge);
+                edgeMeshes.Add(mesh);
+                edgeLayer.Add(mesh);
+            }
+        }
+
+        private void RepaintEdgeMesh(int edgeIndex)
+        {
+            int meshIndex = edgeIndex / EdgesPerMesh;
+            if (meshIndex < edgeMeshes.Count)
+                edgeMeshes[meshIndex].MarkDirtyRepaint();
         }
 
         private void BuildProxyButtons()
@@ -716,38 +792,42 @@ namespace DA2.AdventureFramework.Editor
             Vector2 point = ViewToGraph(viewportPoint);
             float max = 7f / zoom;
             foreach (var visual in visuals)
-            {
-                var previous = visual.From;
-                for (int i = 1; i <= 20; i++)
-                {
-                    var next = visual.Point(i / 20f);
-                    var delta = next - previous;
-                    float t = Mathf.Clamp01(Vector2.Dot(point - previous, delta) / Mathf.Max(0.0001f, delta.sqrMagnitude));
-                    if (((previous + t * delta) - point).sqrMagnitude <= max * max)
-                        return visual.Edge.EdgeId;
-                    previous = next;
-                }
-            }
+                if (visual.Hits(point, max))
+                    return visual.Edge.EdgeId;
             return null;
         }
 
-        private void DrawEdges(MeshGenerationContext context)
+        private void DrawEdges(MeshGenerationContext context, int firstEdge)
         {
             var painter = context.painter2D;
-            foreach (var visual in visuals)
+            Color currentColor = default;
+            int curves = 0;
+            int end = Mathf.Min(firstEdge + EdgesPerMesh, visuals.Count);
+            for (int i = firstEdge; i < end; i++)
             {
+                var visual = visuals[i];
                 bool selected = visual.Edge.EdgeId == selectedEdge;
-                painter.strokeColor = selected ? new Color32(255, 213, 130, 255)
+                Color color = selected ? new Color32(255, 213, 130, 255)
                     : visual.MissingFrom || visual.MissingTo ? new Color32(246, 150, 110, 255)
                     : visual.Edge.Kind == CanvasEdgeKind.Gameplay ? new Color32(134, 213, 154, 255)
                     : new Color32(128, 186, 223, 255);
-                painter.lineWidth = selected ? 4f : 2f;
-                painter.BeginPath();
+                // Preserve crossing order even when the stroke style changes between neighbors.
+                if (curves == 0 || !currentColor.Equals(color))
+                {
+                    if (curves > 0)
+                        painter.Stroke();
+                    painter.strokeColor = color;
+                    painter.lineWidth = selected ? 4f : 2f;
+                    painter.BeginPath();
+                    currentColor = color;
+                    curves = 0;
+                }
                 painter.MoveTo(visual.From);
-                for (int i = 1; i <= 20; i++)
-                    painter.LineTo(visual.Point(i / 20f));
-                painter.Stroke();
+                painter.BezierCurveTo(visual.FromControl, visual.ToControl, visual.To);
+                curves++;
             }
+            if (curves > 0)
+                painter.Stroke();
         }
 
         private void DrawGrid(MeshGenerationContext context)
@@ -778,6 +858,7 @@ namespace DA2.AdventureFramework.Editor
         private static void ApplyLayout(Card card, Rect rect)
         {
             card.Display = rect;
+            card.Element.style.translate = StyleKeyword.None;
             ApplyRect(card.Element, rect);
         }
 

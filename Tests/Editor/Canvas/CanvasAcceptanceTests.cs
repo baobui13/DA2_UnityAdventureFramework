@@ -67,6 +67,25 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
         }
 
         [Test]
+        public void PickingALongBezierFollowsTheDrawnCurveAtHighZoom()
+        {
+            workspace.Reconcile(new FakeSceneCatalog(), "Assets");
+            var kitchen = workspace.Find(Kitchen);
+            var garden = workspace.Find(Garden);
+            workspace.CommitLayout(kitchen, new Rect(0, 0, 240, 112));
+            workspace.CommitLayout(garden, new Rect(640, 5000, 240, 112));
+            var edge = workspace.ConnectPresentation(kitchen, garden);
+            var viewport = new CanvasViewport();
+            viewport.SetView(new Vector2(30, -10), CanvasViewport.MaximumZoom);
+            viewport.SetNodes(workspace.Nodes, null, new Dictionary<string, IReadOnlyList<ICanvasNode>>(),
+                _ => { }, workspace.PresentationEdges, new Dictionary<string, string>());
+
+            var drawn = viewport.GraphToView(viewport.EdgeVisuals.Single().Point(0.025f));
+            Assert.That(viewport.PickEdge(drawn), Is.EqualTo(edge.EdgeId));
+            Assert.That(viewport.PickEdge(drawn + new Vector2(-28, 0)), Is.Null);
+        }
+
+        [Test]
         public void WorkspaceReopensWithIndependentGroupSizeChildLayoutAndPresentationEdges()
         {
             var source = new FakeSceneCatalog();
@@ -208,10 +227,12 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
 
             Down(Kitchen, false);
             Assert.That(viewport.IsGesturing, Is.True);
-            var titlePoint = viewport.Query<VisualElement>(name: "node-title").ToList().Single(element =>
-                (element.parent.parent.userData as ICanvasNode)?.ViewKey == Kitchen).worldBound.center;
+            var title = viewport.Query<VisualElement>(name: "node-title").ToList().Single(element =>
+                (element.parent.parent.userData as ICanvasNode)?.ViewKey == Kitchen);
+            var titlePoint = title.worldBound.center;
             Vector2 delta = new(35f, 26f);
             Send(viewport, EventType.MouseDrag, titlePoint + delta);
+            Assert.That(title.parent.parent.style.translate.value.x.value, Is.EqualTo(delta.x).Within(0.01f));
             Assert.That(workspace.Nodes.All(node => node.Layout == original[node.ViewKey]), Is.True);
             Send(viewport, EventType.MouseUp, titlePoint + delta);
             Assert.That(viewport.IsGesturing, Is.False);
@@ -228,6 +249,9 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             }
             Assert.That(viewport.IsGesturing, Is.False);
             Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original[Kitchen]));
+            var restored = viewport.Query<VisualElement>(name: "node-title").ToList().Single(element =>
+                (element.parent.parent.userData as ICanvasNode)?.ViewKey == Kitchen);
+            Assert.That(restored.parent.parent.style.translate.keyword, Is.EqualTo(StyleKeyword.None));
 
             Down(Kitchen, false);
             Send(viewport, EventType.MouseDrag, titlePoint + delta);
@@ -283,12 +307,22 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
         {
             RequireGraphics();
             dockAnchor = EditorWindow.CreateWindow<CanvasDockAnchor>();
-            window = EditorWindow.CreateWindow<AdventureCanvasWindow>("Canvas Dock Fixture", typeof(CanvasDockAnchor));
+            yield return null;
+            var parent = typeof(EditorWindow).GetField("m_Parent", BindingFlags.Instance | BindingFlags.NonPublic);
+            Assert.That(parent, Is.Not.Null);
+            var dock = parent.GetValue(dockAnchor);
+            Assert.That(dock, Is.Not.Null);
+            var addTab = dock.GetType().GetMethod("AddTab", new[] { typeof(EditorWindow), typeof(bool) });
+            Assert.That(addTab, Is.Not.Null);
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.titleContent = new GUIContent("Canvas Dock Fixture");
+            addTab.Invoke(dock, new object[] { window, true });
             window.CreateGUI();
             Assert.That(window.rootVisualElement.Query<Button>().ToList().Any(button => button.text == "Game Setup"), Is.True);
             window.Bind(workspace, new FakeSceneCatalog());
             yield return null;
             yield return null;
+            Assert.That(parent.GetValue(window), Is.SameAs(dock));
             Assert.That(window.docked, Is.True);
             var viewport = window.rootVisualElement.Q<CanvasViewport>();
             var node = workspace.Find(Kitchen);
@@ -300,9 +334,6 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             Assert.That(viewport.IsGesturing, Is.True);
 
             // Drive the same DockArea removal Unity uses for dragging a tab out, without OS mouse automation.
-            var field = typeof(EditorWindow).GetField("m_Parent", BindingFlags.Instance | BindingFlags.NonPublic);
-            Assert.That(field, Is.Not.Null);
-            var dock = field.GetValue(window);
             var removeTab = dock.GetType().GetMethod("RemoveTab", new[] { typeof(EditorWindow) });
             Assert.That(removeTab, Is.Not.Null);
             removeTab.Invoke(dock, new object[] { window });

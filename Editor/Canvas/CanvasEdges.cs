@@ -55,6 +55,8 @@ namespace DA2.AdventureFramework.Editor
         public CanvasEdge Edge { get; }
         public Vector2 From { get; }
         public Vector2 To { get; }
+        public Vector2 FromControl { get; }
+        public Vector2 ToControl { get; }
         public string FromProxy { get; }
         public string ToProxy { get; }
         public bool MissingFrom { get; }
@@ -66,6 +68,9 @@ namespace DA2.AdventureFramework.Editor
             Edge = edge;
             From = from;
             To = to;
+            float bend = Mathf.Clamp(Mathf.Abs(to.x - from.x) * 0.5f, 28f, 160f);
+            FromControl = from + Vector2.right * bend;
+            ToControl = to - Vector2.right * bend;
             FromProxy = fromProxy;
             ToProxy = toProxy;
             MissingFrom = missingFrom;
@@ -74,11 +79,49 @@ namespace DA2.AdventureFramework.Editor
 
         public Vector2 Point(float t)
         {
-            float bend = Mathf.Clamp(Mathf.Abs(To.x - From.x) * 0.5f, 28f, 160f);
-            var outControl = From + Vector2.right * bend;
-            var inControl = To - Vector2.right * bend;
             float u = 1f - t;
-            return u * u * u * From + 3f * u * u * t * outControl + 3f * u * t * t * inControl + t * t * t * To;
+            return u * u * u * From + 3f * u * u * t * FromControl + 3f * u * t * t * ToControl + t * t * t * To;
+        }
+
+        internal bool Hits(Vector2 point, float tolerance) =>
+            HitsCurve(point, tolerance, From, FromControl, ToControl, To, subdivisions: 16);
+
+        private static bool HitsCurve(Vector2 point, float tolerance, Vector2 start, Vector2 first,
+            Vector2 second, Vector2 end, int subdivisions)
+        {
+            // The curve stays inside the control polygon. Reject distant branches before subdividing them.
+            var min = Vector2.Min(Vector2.Min(start, first), Vector2.Min(second, end));
+            var max = Vector2.Max(Vector2.Max(start, first), Vector2.Max(second, end));
+            if (point.x < min.x - tolerance || point.x > max.x + tolerance ||
+                point.y < min.y - tolerance || point.y > max.y + tolerance)
+                return false;
+
+            float toleranceSquared = tolerance * tolerance;
+            float flatnessSquared = toleranceSquared * 0.01f;
+            if (subdivisions == 0 ||
+                (DistanceToSegmentSquared(first, start, end) <= flatnessSquared &&
+                    DistanceToSegmentSquared(second, start, end) <= flatnessSquared))
+                return DistanceToSegmentSquared(point, start, end) <= toleranceSquared;
+
+            var a = (start + first) * 0.5f;
+            var b = (first + second) * 0.5f;
+            var c = (second + end) * 0.5f;
+            var left = (a + b) * 0.5f;
+            var right = (b + c) * 0.5f;
+            var middle = (left + right) * 0.5f;
+            return HitsCurve(point, tolerance, start, a, left, middle, subdivisions - 1) ||
+                HitsCurve(point, tolerance, middle, right, c, end, subdivisions - 1);
+        }
+
+        private static float DistanceToSegmentSquared(Vector2 point, Vector2 start, Vector2 end)
+        {
+            var direction = end - start;
+            float lengthSquared = direction.sqrMagnitude;
+            if (lengthSquared == 0f)
+                return (point - start).sqrMagnitude;
+
+            float fraction = Mathf.Clamp01(Vector2.Dot(point - start, direction) / lengthSquared);
+            return (point - start - direction * fraction).sqrMagnitude;
         }
 
         public static bool TryProject(CanvasEdge edge, IReadOnlyDictionary<string, Rect> visible,
