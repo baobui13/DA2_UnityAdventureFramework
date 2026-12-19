@@ -18,6 +18,7 @@ namespace DA2.AdventureFramework
 
         public SceneId SceneId { get; }
         public int Count => identities.Count;
+        internal IEnumerable<AdventureObjectIdentity> Identities => identities.Values;
         internal bool IsActive => scene.isLoaded && gameplayRoot && gameplayRoot.gameObject.activeInHierarchy;
 
         private SceneObjectRegistry(SceneId id, GameObject root)

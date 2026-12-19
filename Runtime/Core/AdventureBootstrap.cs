@@ -27,6 +27,7 @@ namespace DA2.AdventureFramework
         private SceneRecoveryHud recoveryHud;
         private InteractionRunner runner;
         private SceneObjectRegistry interactionRegistry;
+        private readonly AnimationPresentation animationPresentation = new();
         public AdventureSessionState State { get; private set; }
         public SceneCoordinator Scenes { get; private set; }
         public event Action<InteractionResult> InteractionResolved;
@@ -45,6 +46,8 @@ namespace DA2.AdventureFramework
                 hud = new InventoryHud(inventoryDocument, State);
             runner = new InteractionRunner(State, (cue, epoch) =>
             {
+                if (cue.Kind == ActionKind.PlayAnimation)
+                    animationPresentation.Emit(cue.Args.Operand, cue.Args.Text, epoch, State.Snapshot);
                 if (cue.Kind == ActionKind.ShowFeedback)
                     hud?.ShowFeedback(cue.Args.Text);
                 CueEmitted?.Invoke(cue, epoch);
@@ -89,6 +92,8 @@ namespace DA2.AdventureFramework
                 throw new InvalidOperationException("Configure interactions before binding a scene.");
             interactionRegistry = registry;
             router.Bind(camera, registry, layers, planeZ);
+            // The same registry can be rebound after its gameplay root was temporarily deactivated.
+            animationPresentation.Clear();
             BindPresentation(State.Snapshot, State.Selection);
         }
 
@@ -105,6 +110,7 @@ namespace DA2.AdventureFramework
                 ? runner.TryInteract(request, binding.RuleSet) : new InteractionResult(InteractionStatus.StaleTarget);
             if (result.Status == InteractionStatus.Accepted)
                 Scenes?.Accept(result);
+            BindAnimation();
             return result;
         }
 
@@ -114,6 +120,29 @@ namespace DA2.AdventureFramework
         {
             if (interactionRegistry?.SceneId == snapshot.SceneId)
                 interactionRegistry.ApplyPresentation(snapshot);
+            // Epoch changes restore immediately. Within an interaction, cue dispatch takes precedence
+            // over the stable pose for that target until the cue finishes.
+            if (!animationPresentation.IsBoundTo(interactionRegistry, Session.Read().SceneEpoch))
+                BindAnimation();
+        }
+
+        private void BindAnimation()
+        {
+            if (State != null)
+            {
+                var view = Session.Read();
+                if (view.Status is SessionStatus.Ready or SessionStatus.Busy)
+                    animationPresentation.Bind(interactionRegistry, State.Snapshot, view.SceneEpoch);
+                else
+                    animationPresentation.Clear();
+            }
+        }
+
+        private void LateUpdate()
+        {
+            router?.Dispatch();
+            BindAnimation();
+            animationPresentation.Tick();
         }
 
         // A successful handoff requires the active destination. The caller may retry after binding it.
@@ -195,8 +224,6 @@ namespace DA2.AdventureFramework
                 coordinator.TryNewGame();
         }
 
-        private void LateUpdate() => router?.Dispatch();
-
         private void OnApplicationFocus(bool focused)
         {
             if (focused)
@@ -255,6 +282,7 @@ namespace DA2.AdventureFramework
             if (State != null)
                 State.Changed -= BindPresentation;
             State = null;
+            animationPresentation.Clear();
             interactionRegistry = null;
             InteractionResolved = null;
             CueEmitted = null;
