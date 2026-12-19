@@ -10,9 +10,23 @@ namespace DA2.AdventureFramework.Editor
 {
     public static class AdventurePlayerBuild
     {
-        internal static ValidationReport Build(GameConfig game, BuildPlayerOptions options) =>
-            Run(game, options.scenes ?? Array.Empty<string>(), options.locationPathName,
+        /// <summary>
+        /// Validates and builds the saved game using the caller's explicit scene list and target.
+        /// The validation and build result are written beside the player output.
+        /// </summary>
+        public static bool BuildFromOptions(string gameConfigPath, BuildPlayerOptions options)
+        {
+            var game = string.IsNullOrWhiteSpace(gameConfigPath) ? null : AssetDatabase.LoadAssetAtPath<GameConfig>(gameConfigPath);
+            return !Build(game, options).HasErrors;
+        }
+
+        internal static ValidationReport Build(GameConfig game, BuildPlayerOptions options)
+        {
+            // Unity can normalize scene paths in place. Validate a separate array before passing it to the pipeline.
+            options.scenes = options.scenes?.Select(path => path?.Replace('\\', '/')).ToArray() ?? Array.Empty<string>();
+            return Run(game, options.scenes, options.locationPathName,
                 options.target.ToString(), null, () => BuildPipeline.BuildPlayer(options));
+        }
 
         internal static ValidationReport Build(GameConfig game, BuildProfile profile, string output)
         {
@@ -29,7 +43,7 @@ namespace DA2.AdventureFramework.Editor
             return Run(game, scenes, output, null, AssetDatabase.GetAssetPath(profile), () =>
             {
                 var previous = BuildProfile.GetActiveBuildProfile();
-                string previousGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(previous));
+                string previousGuid = previous ? AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(previous)) : null;
                 try
                 {
                     return BuildPipeline.BuildPlayer(new BuildPlayerWithProfileOptions
@@ -40,7 +54,7 @@ namespace DA2.AdventureFramework.Editor
                 }
                 finally
                 {
-                    string path = AssetDatabase.GUIDToAssetPath(previousGuid);
+                    string path = string.IsNullOrEmpty(previousGuid) ? null : AssetDatabase.GUIDToAssetPath(previousGuid);
                     var restore = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<BuildProfile>(path);
                     if (BuildProfile.GetActiveBuildProfile() != restore)
                         BuildProfile.SetActiveBuildProfile(restore);
@@ -108,6 +122,14 @@ namespace DA2.AdventureFramework.Editor
         private static ValidationReport Run(GameConfig game, string[] scenes, string output, string target,
             string profile, Func<BuildReport> build)
         {
+            if (string.IsNullOrWhiteSpace(output))
+            {
+                var missingOutput = new ValidationReport(game ? game.GameId : default);
+                missingOutput.Error("BUILD_OUTPUT_REQUIRED", "Build", null,
+                    game ? AssetDatabase.GetAssetPath(game) : null, "Choose a player output path.");
+                return missingOutput;
+            }
+
             var validation = GameCatalogCompiler.Verify(game, scenes, out string fingerprint);
             var evidence = new BuildEvidence
             {

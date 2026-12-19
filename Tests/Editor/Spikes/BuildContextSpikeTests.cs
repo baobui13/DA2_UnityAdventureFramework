@@ -164,9 +164,12 @@ namespace DA2.AdventureFramework.Editor.Tests.Spikes
         internal static bool Capture;
         internal static BuildPlayerOptions? Options;
         internal static string ActiveProfile;
+        internal static string RejectOutputPath;
 
         public override void PrepareForBuild(BuildPlayerContext context)
         {
+            if (RejectOutputPath != null && context.BuildPlayerOptions.locationPathName == RejectOutputPath)
+                throw new BuildFailedException("V23 fixture stopped the Unity build.");
             if (!Capture)
                 return;
             Options = context.BuildPlayerOptions;

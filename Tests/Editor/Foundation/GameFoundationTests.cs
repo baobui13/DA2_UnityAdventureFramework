@@ -137,14 +137,32 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
             var result = GameSetup.Create(parent, "Player");
             Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
             var game = result.Value;
+            var registration = game.Scenes.Single();
+            string entryPath = AssetDatabase.GUIDToAssetPath(registration.UnityGuid);
+            var entry = EditorSceneManager.OpenScene(entryPath, OpenSceneMode.Additive);
+            try
+            {
+                var root = ObjectAuthoring.GetGameplayRoot(entry, registration.SceneId);
+                var camera = new GameObject("Camera", typeof(Camera), typeof(AudioListener));
+                SceneManager.MoveGameObjectToScene(camera, entry);
+                camera.transform.SetParent(root.transform, false);
+                Assert.That(EditorSceneManager.SaveScene(entry), Is.True);
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(entry, true);
+            }
+
+            var generation = GameCatalogCompiler.Generate(game);
+            Assert.That(generation.HasErrors, Is.False,
+                string.Join("\n", generation.Diagnostics.Select(item => item.Message)));
             var output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
             Directory.CreateDirectory(output);
             try
             {
                 var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
                 {
-                    scenes = new[] { AssetDatabase.GetAssetPath(game.BootstrapScene),
-                        AssetDatabase.GUIDToAssetPath(game.Scenes.Single().UnityGuid) },
+                    scenes = new[] { AssetDatabase.GetAssetPath(game.BootstrapScene), entryPath },
                     target = linux,
                     locationPathName = Path.Combine(output, "Adventure.x86_64")
                 });
