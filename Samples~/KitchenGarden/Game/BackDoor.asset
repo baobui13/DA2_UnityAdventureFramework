@@ -1,0 +1,259 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a656853cc03d4f51b91ea924bc9ee43b, type: 3}
+  m_Name: BackDoor
+  m_EditorClassIdentifier: DA2.AdventureFramework.Runtime::DA2.AdventureFramework.ObjectRuleSet
+  ruleSetId: 4e007d7d00a4478b85db5041404ef94b
+  ownerObjectId: 3baa562c5a674398837ee901dc731ee0
+  triggerBindings:
+  - trigger: 0
+    fallback: The back door is locked.
+    rules:
+    - ruleId: 9b0b415f61d74b0aa5b6b06575e2733b
+      enabled: 1
+      conditions:
+      - conditionId: 048cc653ec9546cc8261932069c86649
+        kind: 3
+        operand:
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+          intValue: 0
+          stringValue:
+        quantity: 1
+        objectState:
+          value: Unlocked
+      actions:
+      - actionId: f44f193cc1244c999e467c9cf1698fc4
+        kind: 3
+        args:
+          operand: 47ed54929c6948e3869b42c7beb5be13
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value: Unlocked
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: dd573898bd8844c38701f9a2ac3c3a21
+        kind: 2
+        args:
+          operand: heardHint
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 1
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: 33f8a52aea8949f4bd49a3515446ac0f
+        kind: 7
+        args:
+          operand:
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value: 59be6edb2b76431f91be56c52d93bb65
+          globalAfterTransition: 0
+    - ruleId: 00db34d1083647f7a293b04e19c47081
+      enabled: 1
+      conditions:
+      - conditionId: f970bbbcfe014ff3a4aa096ec9924e9c
+        kind: 3
+        operand:
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+          intValue: 0
+          stringValue:
+        quantity: 1
+        objectState:
+          value: Locked
+      actions:
+      - actionId: 4ebd9e2661ef48b180f5538a8e7d83e6
+        kind: 4
+        args:
+          operand:
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text: The back door is locked.
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: 778048d35d30402aa177edb9d36d95ef
+        kind: 5
+        args:
+          operand: doorLocked
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+  - trigger: 1
+    fallback:
+    rules:
+    - ruleId: 89e8fda53b964e0f827df9915f64fe08
+      enabled: 1
+      conditions:
+      - conditionId: 5639c810350640cd953ff9be4027f7a5
+        kind: 3
+        operand:
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+          intValue: 0
+          stringValue:
+        quantity: 1
+        objectState:
+          value: Locked
+      - conditionId: f21db0eb483943f1842ed78dcb433d70
+        kind: 1
+        operand: brassKey
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+          intValue: 0
+          stringValue:
+        quantity: 1
+        objectState:
+          value:
+      actions:
+      - actionId: cc52a0dc4e3f461eb671c5ab8b695155
+        kind: 1
+        args:
+          operand: brassKey
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: 27bdc196e61d40929e3a63dfa4d752d1
+        kind: 3
+        args:
+          operand:
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value: Unlocked
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: a71aee9e5147495596b37fa87b25d1b9
+        kind: 6
+        args:
+          operand:
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text: OpenDoor
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: fc40c06e66884255bec0c508e0f86c2e
+        kind: 5
+        args:
+          operand: doorUnlocked
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+    - ruleId: fda2b19c37594fecad6ccd27bc95df83
+      enabled: 1
+      conditions:
+      - conditionId: 9c10b7dd74344c17906f3deba231038c
+        kind: 3
+        operand:
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+          intValue: 0
+          stringValue:
+        quantity: 1
+        objectState:
+          value: Locked
+      actions:
+      - actionId: 49f67b31fe7744e4b486bee3b18357a3
+        kind: 0
+        args:
+          operand: brassKey
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0

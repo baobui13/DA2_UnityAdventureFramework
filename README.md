@@ -1,6 +1,8 @@
 # DA2_UnityAdventureFramework
 A modular Unity plugin for building point-and-click adventure games with visual tools for interactions, dialogue, inventory, animation, audio, and persistent game state — with full support for custom C# extensions.
 
+Import **Kitchen and Garden** from this package's **Samples** tab in Package Manager to play the demo, inspect its Canvas, or build a Linux player. [Install and run the sample](Documentation~/KitchenGarden.md).
+
 ## Try the Adventure Canvas
 
 Use Unity 6.3 LTS or later. The primary development version is **6000.3.25f1**.

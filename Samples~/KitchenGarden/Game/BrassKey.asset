@@ -1,0 +1,71 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: a656853cc03d4f51b91ea924bc9ee43b, type: 3}
+  m_Name: BrassKey
+  m_EditorClassIdentifier: DA2.AdventureFramework.Runtime::DA2.AdventureFramework.ObjectRuleSet
+  ruleSetId: 444e3fc7431740e499bd42a514556559
+  ownerObjectId: a5d4b9c49166484ab3785ef18ff326f0
+  triggerBindings:
+  - trigger: 0
+    fallback:
+    rules:
+    - ruleId: 6d0052cdf51f4664b1be91d5bbaa37c7
+      enabled: 1
+      conditions:
+      - conditionId: dd66e67196d24ee9ba35251708b3dbd1
+        kind: 3
+        operand:
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+          intValue: 0
+          stringValue:
+        quantity: 1
+        objectState:
+          value: Available
+      actions:
+      - actionId: a5b35f8b064c4026a3c2a4255bdfbaac
+        kind: 0
+        args:
+          operand: brassKey
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value:
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+      - actionId: 867056a1571f46e6abca841fa0b170b1
+        kind: 3
+        args:
+          operand:
+          quantity: 1
+          value:
+            type: 0
+            boolValue: 0
+            intValue: 0
+            stringValue:
+          objectState:
+            value: Collected
+          text:
+          scene:
+            value:
+          globalAfterTransition: 0
+  - trigger: 1
+    fallback:
+    rules: []

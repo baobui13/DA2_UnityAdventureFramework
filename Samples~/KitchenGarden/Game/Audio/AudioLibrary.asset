@@ -1,0 +1,77 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 2dcb4395eb654921a756a8907e035b57, type: 3}
+  m_Name: AudioLibrary
+  m_EditorClassIdentifier: DA2.AdventureFramework.Runtime::DA2.AdventureFramework.AudioLibrary
+  cues:
+  - cueId: doorLocked
+    category: 2
+    clip: {fileID: 8300000, guid: 2e459b05a5d2063b1bdf6d61150bb845, type: 3}
+    gain: 1
+    priority: 0
+    loop: 0
+    optional: 0
+    spatial: 1
+  - cueId: doorUnlocked
+    category: 2
+    clip: {fileID: 8300000, guid: ddbca47f6638fa4a0bf5fb8785850b11, type: 3}
+    gain: 1
+    priority: 10
+    loop: 0
+    optional: 0
+    spatial: 0
+  - cueId: kitchenMusic
+    category: 0
+    clip: {fileID: 8300000, guid: 68a4e4c697a27e2939008709a6a99402, type: 3}
+    gain: 0.55
+    priority: 0
+    loop: 1
+    optional: 0
+    spatial: 0
+  - cueId: gardenMusic
+    category: 0
+    clip: {fileID: 8300000, guid: ba3c4324d35c4447ca07afe8721e441a, type: 3}
+    gain: 0.55
+    priority: 0
+    loop: 1
+    optional: 0
+    spatial: 0
+  - cueId: gardenAmbience
+    category: 1
+    clip: {fileID: 8300000, guid: 6a9a2177b31947e0aba01e43cdbd0da1, type: 3}
+    gain: 0.3
+    priority: 0
+    loop: 1
+    optional: 0
+    spatial: 0
+  profiles:
+  - sceneId:
+      value: 33c43fdf1dc14001812b66535c9bace7
+    music: kitchenMusic
+    ambience:
+    ambienceGain: 1
+    ambiencePan: 0
+  - sceneId:
+      value: 59be6edb2b76431f91be56c52d93bb65
+    music: gardenMusic
+    ambience: gardenAmbience
+    ambienceGain: 0.7
+    ambiencePan: 0.2
+  musicMixer:
+    group: {fileID: 0}
+    volumeParameter:
+  ambienceMixer:
+    group: {fileID: 24300002, guid: 455815498f5c5525f809c29150c54f2d, type: 2}
+    volumeParameter: AmbienceVolume
+  sfxMixer:
+    group: {fileID: 0}
+    volumeParameter:

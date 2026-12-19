@@ -1,0 +1,32 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 47642223a9d066b5088e05bf78787af0, type: 3}
+  m_Name: KitchenGarden
+  m_EditorClassIdentifier: DA2.AdventureFramework.Editor::DA2.AdventureFramework.Editor.GameConfig
+  gameId:
+    value: b53165ec700d43b48efc90d9489e91d0
+  entrySceneId:
+    value: 33c43fdf1dc14001812b66535c9bace7
+  scenes:
+  - sceneId:
+      value: 33c43fdf1dc14001812b66535c9bace7
+    unityGuid: 0eff2a0d0be05aa5099e670659f5ae07
+    displayName: Kitchen
+  - sceneId:
+      value: 59be6edb2b76431f91be56c52d93bb65
+    unityGuid: 055a04c00b4847db889ae96899520858
+    displayName: Garden
+  displayName: Kitchen and Garden
+  bootstrapScene: {fileID: 102900000, guid: 01f6e4342a83ee2729873ca4fa680f32, type: 3}
+  contentConfig: {fileID: 11400000, guid: 7f00430f7996b90ffb9b17dc4dc2ea53, type: 2}
+  contentVersion: 1
+  migrationRefs: []
