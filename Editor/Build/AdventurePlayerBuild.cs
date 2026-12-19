@@ -140,6 +140,11 @@ namespace DA2.AdventureFramework.Editor
             {
                 evidence.diagnostics = validation.Diagnostics.Select(item =>
                     $"[{item.Code}] {item.SourceLocator} {item.Message}".TrimEnd()).ToArray();
+                evidence.issues = validation.Diagnostics.Select(item => new BuildIssue
+                {
+                    code = item.Code, severity = item.Severity.ToString(), message = item.Message,
+                    locator = item.SourceLocator, fix = item.FixAction
+                }).ToArray();
                 string reportPath = Path.GetFullPath(output + ".adventure-build.json");
                 Directory.CreateDirectory(Path.GetDirectoryName(reportPath));
                 File.WriteAllText(reportPath, JsonUtility.ToJson(evidence, true));
@@ -162,6 +167,17 @@ namespace DA2.AdventureFramework.Editor
             public int errors;
             public int warnings;
             public string[] diagnostics;
+            public BuildIssue[] issues;
+        }
+
+        [Serializable]
+        private sealed class BuildIssue
+        {
+            public string code;
+            public string severity;
+            public string message;
+            public string locator;
+            public string fix;
         }
     }
 }

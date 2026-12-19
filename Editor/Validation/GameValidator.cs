@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.Build.Profile;
-using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
 
@@ -28,7 +27,7 @@ namespace DA2.AdventureFramework.Editor
         internal static ValidationReport Validate(GameConfig game, IReadOnlyList<string> buildScenes = null,
             Action<AdventureBootstrap> collectBootstrap = null,
             Action<AdventureSceneEntry> collectScene = null,
-            Action<IEnumerable<ObjectStateDefinition>, IEnumerable<ObjectRuleSet>> collectDefinitions = null,
+            Action<IEnumerable<ObjectStateDefinition>, IEnumerable<ObjectRuleSet>, ContentMigrationStep[]> collectDefinitions = null,
             bool requireSavedScenes = false)
         {
             var report = new ValidationReport(game ? game.GameId : default);
@@ -51,7 +50,7 @@ namespace DA2.AdventureFramework.Editor
             {
                 if (requireSavedScenes && SceneManager.GetSceneByPath(bootstrap).isDirty)
                     report.Error("SCENE_DIRTY", "Scene", null, bootstrap, "Save the Bootstrap scene before continuing.");
-                Inspect(bootstrap, report, scene =>
+                Inspect(bootstrap, requireSavedScenes, report, scene =>
                 {
                     var bootstraps = ActiveBootstraps(scene).ToArray();
                     if (bootstraps.Length != 1)
@@ -117,7 +116,7 @@ namespace DA2.AdventureFramework.Editor
 
                 var cues = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
                 animationCues.TryAdd(entry.SceneId, cues);
-                Inspect(path, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, cues, collectScene));
+                Inspect(path, requireSavedScenes, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, cues, collectScene));
             }
 
             foreach (string path in included)
@@ -130,7 +129,7 @@ namespace DA2.AdventureFramework.Editor
                 report.Error("ENTRY_SCENE_INVALID", "Game", game.EntrySceneId.ToString(), gamePath,
                     "Assign the entry to a registered gameplay scene.");
 
-            foreach (var diagnostic in ObjectIdentityValidator.Validate(game, useSavedScenes: buildScenes != null))
+            foreach (var diagnostic in ObjectIdentityValidator.Validate(game, useSavedScenes: requireSavedScenes))
                 report.Add(diagnostic);
 
             StateCatalog catalog;
@@ -152,11 +151,12 @@ namespace DA2.AdventureFramework.Editor
                 return report;
             }
 
+            var migrations = SaveCompatibilityValidator.Check(game, catalog, report);
             var audioCues = AudioValidation.Check(config ? config.Audio : null, scenes, report);
             foreach (var rule in rules)
                 RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], audioCues, report);
             if (!report.HasErrors)
-                collectDefinitions?.Invoke(objects.Values, rules.Select(rule => rule.Set));
+                collectDefinitions?.Invoke(objects.Values, rules.Select(rule => rule.Set), migrations);
             return report;
         }
 
@@ -180,20 +180,22 @@ namespace DA2.AdventureFramework.Editor
                 report.Error("SCENE_ROOT_ACTIVE", "Scene", id.ToString(), ObjectIdentityValidator.Locate(scene.path, root.transform),
                     "Save the gameplay root inactive for additive staging.");
 
-            if (!SceneObjectRegistry.TryCreate(entry, out _, out var error))
+            bool hasRegistry = SceneObjectRegistry.TryCreate(entry, out _, out var error);
+            if (!hasRegistry)
             {
                 if (error.Code is not ("OBJECT_ID_DUPLICATE" or "OBJECT_ID_INVALID"))
                     report.Error(error.Code, error.SubjectKind, error.SubjectId, scene.path, error.Message);
-                if (!root || root.scene != scene)
+                if (error.Code == "OBJECT_REGISTRY_INVALID_ROOT")
                     return;
             }
-            else if (!root.activeSelf)
+            if (!root.activeSelf)
             {
                 try { AdventureSceneContent.GetStagedCamera(entry); }
                 catch (InvalidOperationException exception)
                 {
                     report.Error("SCENE_STAGING_INVALID", "Scene", id.ToString(),
-                        ObjectIdentityValidator.Locate(scene.path, root.transform), exception.Message);
+                        ObjectIdentityValidator.Locate(scene.path, root.transform), exception.Message,
+                        "Check the gameplay root hierarchy, camera, listener and Scene Entry bindings.");
                 }
             }
 
@@ -229,7 +231,7 @@ namespace DA2.AdventureFramework.Editor
                 {
                     AnimationBindingValidation.Check(animation, definition, (code, severity, message) =>
                         report.Add(new AdventureDiagnostic(code, severity, message, report.GameId,
-                            "Object", identity.InstanceId, locator)));
+                            "Object", identity.InstanceId, locator, "Open the Object's Animation Binding and inspect its Animator.")));
                     animationCues.TryAdd(identity.InstanceId, new HashSet<string>(
                         animation.CueMap.Select(cue => cue.Key), StringComparer.Ordinal));
                 }
@@ -242,24 +244,15 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
-        private static void Inspect(string path, ValidationReport report, Action<Scene> inspect)
+        private static void Inspect(string path, bool requireSavedScene, ValidationReport report, Action<Scene> inspect)
         {
-            Scene preview = default;
             try
             {
-                var scene = SceneManager.GetSceneByPath(path);
-                if (!SceneCatalog.IsLoadedScene(scene))
-                    scene = preview = EditorSceneManager.OpenPreviewScene(path);
-                inspect(scene);
+                SavedSceneScanner.Inspect(path, requireSavedScene, inspect);
             }
             catch (Exception error)
             {
-                report.Error("SCENE_SCAN_FAILED", "Scene", null, path, error.Message);
-            }
-            finally
-            {
-                if (preview.IsValid())
-                    EditorSceneManager.ClosePreviewScene(preview);
+                report.Error("SCENE_SCAN_FAILED", "Scene", null, path, error.Message, "Open the scene asset to check its contents.");
             }
         }
 

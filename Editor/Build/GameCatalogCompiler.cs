@@ -126,10 +126,19 @@ namespace DA2.AdventureFramework.Editor
                 return blocked;
             }
 
+            if (game && EditorUtility.IsDirty(game))
+            {
+                var blocked = new ValidationReport(game.GameId);
+                blocked.Error("SOURCE_ASSET_DIRTY", "Game", null, AssetDatabase.GetAssetPath(game),
+                    "Save the Game Config before continuing.");
+                return blocked;
+            }
+
             GameCatalog bootstrapCatalog = null;
             string pressBinding = null;
             int gameplayLayers = 0;
-            var sceneSources = new SortedDictionary<string, string>(StringComparer.Ordinal);
+            var sceneSources = new Dictionary<SceneId, byte[]>();
+            ContentMigrationStep[] migrationSteps = null;
             ObjectStateDefinition[] objects = null;
             ObjectRuleSet[] rules = null;
             var report = GameValidator.Validate(game, buildScenes, bootstrap =>
@@ -140,17 +149,11 @@ namespace DA2.AdventureFramework.Editor
                 gameplayLayers = serialized.FindProperty("gameplayLayers").intValue;
             }, entry =>
             {
-                var root = entry.GameplayRoot;
-                if (!root)
-                    return;
-                var records = root.GetComponentsInChildren<MonoBehaviour>(true)
-                    .Where(component => component is AdventureObjectIdentity or ObjectBinding or ObjectStateBinding)
-                    .Select(component => ObjectIdentityValidator.Locate(entry.gameObject.scene.path, component.transform)
-                        + "\n" + EditorJsonUtility.ToJson(component))
-                    .OrderBy(record => record, StringComparer.Ordinal);
-                sceneSources.Add(entry.SceneId.ToString(), JsonUtility.ToJson(new SceneSource { records = records.ToArray() }));
-            }, (definitions, ruleSets) =>
+                if (entry.GameplayRoot && !sceneSources.ContainsKey(entry.SceneId))
+                    sceneSources.Add(entry.SceneId, GameplaySceneSource.Capture(entry));
+            }, (definitions, ruleSets, validatedMigrations) =>
             {
+                migrationSteps = validatedMigrations;
                 objects = definitions.OrderBy(item => item.ObjectId, StringComparer.Ordinal).ToArray();
                 rules = ruleSets.Distinct().OrderBy(rule => rule.RuleSetId, StringComparer.Ordinal)
                     .ThenBy(rule => AssetKey(rule), StringComparer.Ordinal).ToArray();
@@ -164,19 +167,16 @@ namespace DA2.AdventureFramework.Editor
             {
                 var state = game.ContentConfig.StateDefinitions;
                 var audio = game.ContentConfig.Audio;
-                var migrations = game.MigrationRefs.OrderBy(item => item.FromVersion).ThenBy(item => item.ToVersion)
-                    .ThenBy(item => AssetKey(item.Migration), StringComparer.Ordinal).ToArray();
-                foreach (var source in new Object[] { game, game.ContentConfig, state, audio }.Concat(rules)
-                    .Concat(migrations.Select(item => item.Migration)).Where(item => item))
+                foreach (var source in new Object[] { game.ContentConfig, state, audio }.Concat(rules)
+                    .Concat(migrationSteps.Select(item => item.Migration)).Where(item => item))
                 {
                     if (EditorUtility.IsDirty(source))
                         report.Error("SOURCE_ASSET_DIRTY", "Game", null, AssetDatabase.GetAssetPath(source),
                             "Save this source asset before continuing.");
                 }
                 foreach (var source in new Object[] { state, audio }.Concat(rules)
-                    .Concat(migrations.Select(item => item.Migration)).Where(item => item))
+                    .Concat(migrationSteps.Select(item => item.Migration)).Where(item => item))
                     CheckRuntimeReferences(source, report);
-                var migrationSteps = ResolveMigrations(game, migrations, report, gamePath);
                 if (report.HasErrors)
                     return report;
 
@@ -188,6 +188,7 @@ namespace DA2.AdventureFramework.Editor
                 using var buffer = new MemoryStream();
                 using var writer = new BinaryWriter(buffer, Encoding.UTF8);
                 writer.Write(GameCatalog.CurrentSchema);
+                writer.Write("gameplay-scene-v2");
                 writer.Write(game.GameId.ToString());
                 writer.Write(game.ContentVersion);
                 writer.Write(game.DisplayName ?? "");
@@ -197,10 +198,8 @@ namespace DA2.AdventureFramework.Editor
                 writer.Write(pressBinding ?? "");
                 writer.Write(gameplayLayers);
                 writer.Write(AssetKey(game.ContentConfig));
-                writer.Write(migrations.Length);
-                if (migrations.Length > 0)
-                    writer.Write("runtime-migrations-v1");
-                foreach (var migration in migrations)
+                writer.Write(migrationSteps.Length);
+                foreach (var migration in migrationSteps)
                 {
                     writer.Write(migration.FromVersion);
                     writer.Write(migration.ToVersion);
@@ -214,7 +213,9 @@ namespace DA2.AdventureFramework.Editor
                     writer.Write(scene.Path);
                     writer.Write(registrations[index].UnityGuid);
                     writer.Write(registrations[index].DisplayName ?? "");
-                    writer.Write(sceneSources[scene.SceneId.ToString()]);
+                    var source = sceneSources[scene.SceneId];
+                    writer.Write(source.Length);
+                    writer.Write(source);
                 }
                 WriteSource(writer, state);
                 writer.Write(rules.Length);
@@ -238,40 +239,7 @@ namespace DA2.AdventureFramework.Editor
             return report;
         }
 
-        private static ContentMigrationStep[] ResolveMigrations(GameConfig game, ContentMigrationReference[] references,
-            ValidationReport report, string gamePath)
-        {
-            if (game.ContentVersion < 1)
-                report.Error("CONTENT_VERSION_INVALID", "GameConfig", null, gamePath, "Use a positive content version.");
-
-            var steps = new Dictionary<int, ContentMigrationStep>();
-            foreach (var reference in references)
-            {
-                if (reference.FromVersion < 1 || reference.ToVersion <= reference.FromVersion ||
-                    reference.ToVersion > game.ContentVersion || steps.ContainsKey(reference.FromVersion) ||
-                    reference.Migration is not ContentMigration migration || !migration || !migration.IsValid())
-                {
-                    report.Error("CONTENT_MIGRATION_INVALID", "GameConfig", null, gamePath,
-                        $"Assign a valid, unique migration for {reference.FromVersion} to {reference.ToVersion}.");
-                    continue;
-                }
-                steps.Add(reference.FromVersion, new ContentMigrationStep(reference.FromVersion, reference.ToVersion, migration));
-            }
-
-            foreach (var step in steps.Values)
-                if (step.ToVersion != game.ContentVersion && !steps.ContainsKey(step.ToVersion))
-                    report.Error("CONTENT_MIGRATION_GAP", "GameConfig", null, gamePath,
-                        $"Migration from {step.FromVersion} stops at {step.ToVersion} before the current version.");
-            return steps.Values.OrderBy(step => step.FromVersion).ToArray();
-        }
-
-        [Serializable]
-        private sealed class SceneSource
-        {
-            public string[] records;
-        }
-
-        private static string AssetKey(Object asset) =>
+        internal static string AssetKey(Object asset) =>
             asset && AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long id)
                 ? $"{guid}:{id.ToString(System.Globalization.CultureInfo.InvariantCulture)}" : "";
 
@@ -328,11 +296,11 @@ namespace DA2.AdventureFramework.Editor
             var scene = SceneManager.GetSceneByPath(path);
             bool opened = !SceneCatalog.IsLoadedScene(scene);
             Scene active = SceneManager.GetActiveScene();
-            if (opened)
-                scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
-
+            var selection = Selection.objects;
             try
             {
+                if (opened)
+                    scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
                 var bootstrap = GameValidator.ActiveBootstraps(scene).Single();
                 using var serialized = new SerializedObject(bootstrap);
                 var reference = serialized.FindProperty("catalog");
@@ -356,8 +324,9 @@ namespace DA2.AdventureFramework.Editor
             {
                 if (active.IsValid() && active.isLoaded)
                     SceneManager.SetActiveScene(active);
-                if (opened)
+                if (opened && SceneCatalog.IsLoadedScene(scene))
                     EditorSceneManager.CloseScene(scene, true);
+                Selection.objects = selection;
             }
         }
     }

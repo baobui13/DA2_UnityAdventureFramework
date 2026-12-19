@@ -26,7 +26,11 @@ namespace DA2.AdventureFramework.Editor.Tests
                 EditorApplication.playModeStateChanged += OnPlayModeChanged;
         }
 
-        public static void Run()
+        public static void Run() => Begin(cancel: false);
+
+        public static void RunCancellation() => Begin(cancel: true);
+
+        private static void Begin(bool cancel)
         {
             if (!Application.isBatchMode || EditorApplication.isPlayingOrWillChangePlaymode)
                 throw new InvalidOperationException("Run the smoke check in a fresh batch-mode Editor.");
@@ -41,11 +45,37 @@ namespace DA2.AdventureFramework.Editor.Tests
                 EditorSceneManager.playModeStartScene = AssetDatabase.LoadAssetAtPath<SceneAsset>(decoy);
                 var game = KitchenGardenFixture.Create(folder);
                 AssertValid(GameCatalogCompiler.Generate(game));
-                EditorApplication.playModeStateChanged += OnPlayModeChanged;
                 AssertValid(AdventurePreview.Start(game));
+                if (cancel)
+                {
+                    EditorApplication.ExitPlaymode();
+                    deadline = EditorApplication.timeSinceStartup + 10;
+                    EditorApplication.update += VerifyCancellation;
+                }
+                else
+                    EditorApplication.playModeStateChanged += OnPlayModeChanged;
             }
             catch (Exception error)
             {
+                Fail(error);
+            }
+        }
+
+        private static void VerifyCancellation()
+        {
+            try
+            {
+                Assert.That(EditorApplication.timeSinceStartup, Is.LessThan(deadline), "Preview cancellation timed out.");
+                Assert.That(EditorApplication.isPlaying, Is.False);
+                if (AssetDatabase.GetAssetPath(EditorSceneManager.playModeStartScene) != SessionState.GetString(DecoyKey, ""))
+                    return;
+                EditorApplication.update -= VerifyCancellation;
+                Debug.Log("DA2_PREVIEW_CANCELLED: original playModeStartScene restored.");
+                Finish(0);
+            }
+            catch (Exception error)
+            {
+                EditorApplication.update -= VerifyCancellation;
                 Fail(error);
             }
         }
@@ -119,7 +149,10 @@ namespace DA2.AdventureFramework.Editor.Tests
                 yield return null;
 
             AssertReady(boot, kitchen);
-            Assert.That(Interact(boot, "BackDoor"), Is.EqualTo(InteractionStatus.NoMatch));
+            // The locked-door rule commits its fallback feedback without leaving Kitchen.
+            Assert.That(Interact(boot, "BackDoor"), Is.EqualTo(InteractionStatus.Committed));
+            Assert.That(boot.Session.Read().Status, Is.EqualTo(SessionStatus.Ready));
+            AssertReady(boot, kitchen);
             Assert.That(Interact(boot, "BrassKey"), Is.EqualTo(InteractionStatus.Committed));
             Assert.That(boot.State.TrySelect("brassKey"), Is.True);
             Assert.That(Interact(boot, "BackDoor", "brassKey"), Is.EqualTo(InteractionStatus.Committed));

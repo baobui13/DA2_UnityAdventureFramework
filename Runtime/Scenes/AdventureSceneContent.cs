@@ -50,15 +50,29 @@ namespace DA2.AdventureFramework
 
             if (gameplayRoot.GetComponentInChildren<AdventureBootstrap>(true))
                 throw new InvalidOperationException("A gameplay scene cannot own a Bootstrap.");
-            if (entry.Bindings.Any(binding => !binding || !binding.transform.IsChildOf(gameplayRoot.transform)))
-                throw new InvalidOperationException("Scene Entry bindings must resolve inside the gameplay root.");
+            if (entry.Bindings.Any(binding => !binding || !binding.transform.IsChildOf(gameplayRoot.transform) ||
+                !WillActivate(binding, gameplayRoot.transform)))
+                throw new InvalidOperationException("Scene Entry bindings must be enabled and become active with the gameplay root.");
 
             var cameras = gameplayRoot.GetComponentsInChildren<Camera>(true).Where(camera => camera.enabled).ToArray();
-            var listeners = gameplayRoot.GetComponentsInChildren<AudioListener>(true).Count(listener => listener.enabled);
-            if (cameras.Length != 1 || listeners != 1)
-                throw new InvalidOperationException("A gameplay root needs one enabled Camera and one enabled AudioListener.");
+            var listeners = gameplayRoot.GetComponentsInChildren<AudioListener>(true).Where(listener => listener.enabled).ToArray();
+            if (cameras.Length != 1 || listeners.Length != 1 || !WillActivate(cameras[0], gameplayRoot.transform) ||
+                !WillActivate(listeners[0], gameplayRoot.transform))
+                throw new InvalidOperationException("A gameplay root needs one enabled Camera and one enabled AudioListener that activate with it.");
 
             return cameras[0];
+        }
+
+        private static bool WillActivate(Component component, Transform gameplayRoot)
+        {
+            if (component is Behaviour behaviour && !behaviour.enabled)
+                return false;
+
+            for (var current = component.transform; current != gameplayRoot; current = current.parent)
+                if (!current.gameObject.activeSelf)
+                    return false;
+
+            return true;
         }
 
         internal bool IsReady => Scene.IsValid() && Scene.isLoaded && SceneManager.GetActiveScene() == Scene &&

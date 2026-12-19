@@ -2,9 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEditor;
-using UnityEditor.SceneManagement;
 using UnityEngine;
-using UnityEngine.SceneManagement;
 
 namespace DA2.AdventureFramework.Editor
 {
@@ -46,39 +44,33 @@ namespace DA2.AdventureFramework.Editor
         private static void ScanScene(GameId gameId, SceneId sceneId, string path, bool useSavedScenes,
             Dictionary<string, List<string>> owners, List<AdventureDiagnostic> diagnostics)
         {
-            Scene preview = default;
             try
             {
-                var scene = SceneManager.GetSceneByPath(path);
-                if (!SceneCatalog.IsLoadedScene(scene) || (useSavedScenes && scene.isDirty))
-                    scene = preview = EditorSceneManager.OpenPreviewScene(path);
-                var root = ObjectAuthoring.GetGameplayRoot(scene, sceneId);
-                foreach (var identity in root.GetComponentsInChildren<AdventureObjectIdentity>(true))
+                SavedSceneScanner.Inspect(path, useSavedScenes, scene =>
                 {
-                    string locator = Locate(path, identity.transform);
-                    string id = identity.InstanceId;
-                    if (!ObjectAuthoring.IsValidId(id))
+                    var root = ObjectAuthoring.GetGameplayRoot(scene, sceneId);
+                    foreach (var identity in root.GetComponentsInChildren<AdventureObjectIdentity>(true))
                     {
-                        diagnostics.Add(new AdventureDiagnostic("OBJECT_ID_INVALID", AdventureSeverity.Error,
-                            "The object needs a valid instance ID.", gameId, "Object", id, locator,
-                            "Repair the ID on the scene instance."));
-                        continue;
-                    }
+                        string locator = Locate(path, identity.transform);
+                        string id = identity.InstanceId;
+                        if (!ObjectAuthoring.IsValidId(id))
+                        {
+                            diagnostics.Add(new AdventureDiagnostic("OBJECT_ID_INVALID", AdventureSeverity.Error,
+                                "The object needs a valid instance ID.", gameId, "Object", id, locator,
+                                "Repair the ID on the scene instance."));
+                            continue;
+                        }
 
-                    if (!owners.TryGetValue(id, out var locations))
-                        owners.Add(id, locations = new List<string>());
-                    locations.Add(locator);
-                }
+                        if (!owners.TryGetValue(id, out var locations))
+                            owners.Add(id, locations = new List<string>());
+                        locations.Add(locator);
+                    }
+                });
             }
             catch (Exception ex)
             {
                 diagnostics.Add(new AdventureDiagnostic("OBJECT_SCENE_SCAN_FAILED", AdventureSeverity.Error,
                     $"Could not inspect object IDs. {ex.Message}", gameId, "Scene", sceneId.ToString(), path));
-            }
-            finally
-            {
-                if (preview.IsValid())
-                    EditorSceneManager.ClosePreviewScene(preview);
             }
         }
 

@@ -24,6 +24,13 @@ namespace DA2.AdventureFramework.Editor
         internal void Error(string code, string kind, string id, string locator, string message, string fix = null) =>
             Add(new AdventureDiagnostic(code, AdventureSeverity.Error, message, gameId, kind, id, locator, fix));
 
+        internal static bool CanLocate(AdventureDiagnostic diagnostic) =>
+            !string.IsNullOrEmpty(diagnostic.SourceLocator) &&
+            AssetDatabase.LoadMainAssetAtPath(AssetPath(diagnostic));
+
+        private static string AssetPath(AdventureDiagnostic diagnostic) =>
+            diagnostic.SourceLocator.Split(new[] { " :: " }, 2, StringSplitOptions.None)[0];
+
         internal static bool OpenFix(AdventureDiagnostic diagnostic)
         {
             var locator = diagnostic.SourceLocator;

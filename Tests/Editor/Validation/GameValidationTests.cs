@@ -187,7 +187,8 @@ namespace DA2.AdventureFramework.Editor.Tests
                 EditorSceneManager.MarkSceneDirty(scene);
                 var dirty = GameValidator.ValidateBuild(game, inherited);
                 Assert.That(dirty.Diagnostics.Select(item => item.Code), Does.Contain("SCENE_DIRTY"));
-                Assert.That(dirty.Diagnostics.Select(item => item.Code), Does.Contain("SCENE_ROOT_ACTIVE"));
+                Assert.That(dirty.Diagnostics.Select(item => item.Code), Does.Not.Contain("SCENE_ROOT_ACTIVE"));
+                Assert.That(GameValidator.Validate(game).Diagnostics.Select(item => item.Code), Does.Contain("SCENE_ROOT_ACTIVE"));
             }
             finally
             {
@@ -238,8 +239,11 @@ namespace DA2.AdventureFramework.Editor.Tests
             AssetDatabase.SaveAssetIfDirty(audio);
             var optional = GameCatalogCompiler.Generate(game);
             Assert.That(optional.HasErrors, Is.False);
-            Assert.That(optional.Diagnostics.Single(item => item.Code == "AUDIO_CLIP_MISSING").Severity,
-                Is.EqualTo(AdventureSeverity.Warning));
+            var warning = optional.Diagnostics.Single(item => item.Code == "AUDIO_CLIP_MISSING");
+            Assert.That(warning.Severity, Is.EqualTo(AdventureSeverity.Warning));
+            Assert.That(warning.FixAction, Is.Not.Empty);
+            Assert.That(ValidationReport.OpenFix(warning), Is.True);
+            Assert.That(Selection.activeObject, Is.SameAs(audio));
             Assert.That(catalog.Fingerprint, Is.Not.EqualTo(previousFingerprint));
         }
 
@@ -482,7 +486,9 @@ namespace DA2.AdventureFramework.Editor.Tests
                 Assert.That(explicitList.Diagnostics.Single().Code, Is.EqualTo("SCENE_PROFILE_EXCLUDED"));
                 Assert.That(explicitList.Diagnostics.Single().SourceLocator, Is.EqualTo(paths[2]));
                 Assert.That(File.Exists(output), Is.False);
-                Assert.That(File.ReadAllText(output + ".adventure-build.json"), Does.Contain("ValidationFailed"));
+                string json = File.ReadAllText(output + ".adventure-build.json");
+                Assert.That(json, Does.Contain("ValidationFailed").And.Contain("\"severity\": \"Error\"")
+                    .And.Contain($"\"locator\": \"{paths[2]}\""));
 
                 var profile = BuildContextSpikeTests.CreateLinuxProfile(folder, "DisabledGarden");
                 profile.overrideGlobalScenes = true;
@@ -518,6 +524,152 @@ namespace DA2.AdventureFramework.Editor.Tests
             finally
             {
                 EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
+        [Test]
+        public void WarnsThatFrameworkControlledAnimationEventsAreSuppressed()
+        {
+            var kitchen = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            var animator = kitchen.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Animator>(true)).Single();
+            var clip = animator.runtimeAnimatorController.animationClips.Single(item => item.name == "OpenDoor");
+            AnimationUtility.SetAnimationEvents(clip, new[] { new AnimationEvent { functionName = "ChangeGameState" } });
+
+            var report = GameValidator.Validate(game);
+            AssertValid(report);
+            var issue = report.Diagnostics.Single(item => item.Code == "ANIMATION_EVENTS_IGNORED");
+            Assert.That(issue.Severity, Is.EqualTo(AdventureSeverity.Warning));
+            Assert.That(ValidationReport.OpenFix(issue), Is.True);
+            Assert.That(Selection.activeGameObject, Is.SameAs(animator.gameObject));
+        }
+
+        [Test]
+        public void StagingRejectsAnEnabledCameraAndListenerUnderAnInactiveChild()
+        {
+            var garden = EditorSceneManager.OpenScene(paths[2], OpenSceneMode.Additive);
+            var camera = garden.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Camera>(true)).Single();
+            camera.gameObject.SetActive(false);
+            Assert.That(EditorSceneManager.SaveScene(garden), Is.True);
+            EditorSceneManager.CloseScene(garden, true);
+
+            var issue = GameValidator.Validate(game, paths).Diagnostics.Single();
+            Assert.That(issue.Code, Is.EqualTo("SCENE_STAGING_INVALID"));
+            Assert.That(issue.SourceLocator, Does.StartWith(paths[2] + " :: Gameplay"));
+            Assert.That(issue.FixAction, Is.Not.Empty);
+        }
+
+        [Test]
+        public void MigrationValidationResolvesChainedTargetsAndSparseDefaultsBeforeGeneration()
+        {
+            var migration = ScriptableObject.CreateInstance<ContentMigration>();
+            var next = ScriptableObject.CreateInstance<ContentMigration>();
+            AssetDatabase.CreateAsset(migration, folder + "/Migration.asset");
+            AssetDatabase.CreateAsset(next, folder + "/NextMigration.asset");
+
+            void SetRename(ContentMigration asset, string field, string from, string to)
+            {
+                using var data = new SerializedObject(asset);
+                var rows = data.FindProperty(field);
+                rows.arraySize = 1;
+                var row = rows.GetArrayElementAtIndex(0);
+                row.FindPropertyRelative("fromId").stringValue = from;
+                row.FindPropertyRelative("toId").stringValue = to;
+                data.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssetIfDirty(asset);
+            }
+
+            using var config = new SerializedObject(game);
+            config.FindProperty("contentVersion").intValue = 3;
+            var references = config.FindProperty("migrationRefs");
+            references.arraySize = 2;
+            for (int index = 0; index < references.arraySize; index++)
+            {
+                var row = references.GetArrayElementAtIndex(index);
+                row.FindPropertyRelative("fromVersion").intValue = index + 1;
+                row.FindPropertyRelative("toVersion").intValue = index + 2;
+                row.FindPropertyRelative("migration").objectReferenceValue = index == 0 ? migration : next;
+            }
+            config.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssetIfDirty(game);
+            SetRename(migration, "items", "ancientKey", "oldKey");
+            SetRename(next, "items", "oldKey", "brassKey");
+            AssertValid(GameValidator.Validate(game));
+
+            SetRename(next, "items", "oldKey", "unknownKey");
+            var report = GameValidator.Validate(game);
+            Assert.That(report.Diagnostics.Count(item => item.Code == "CONTENT_MIGRATION_TARGET"), Is.EqualTo(2));
+            var issue = report.Diagnostics.Single(item => item.SubjectId == "2");
+            Assert.That(issue.Severity, Is.EqualTo(AdventureSeverity.Error));
+            Assert.That(ValidationReport.OpenFix(issue), Is.True);
+            Assert.That(Selection.activeObject, Is.SameAs(next));
+            Assert.That(GameCatalogCompiler.Generate(game).HasErrors, Is.True);
+
+            SetRename(next, "items", "oldKey", "brassKey");
+            using var defaults = new SerializedObject(migration);
+            var flags = defaults.FindProperty("previousFlagDefaults");
+            flags.arraySize = 1;
+            flags.GetArrayElementAtIndex(0).FindPropertyRelative("id").stringValue = "removedFlag";
+            defaults.ApplyModifiedPropertiesWithoutUndo();
+            Assert.That(GameValidator.Validate(game).Diagnostics.Single().Code, Is.EqualTo("CONTENT_MIGRATION_DEFAULT"));
+        }
+
+        [Test]
+        public void SavedSceneScanReleasesPreviewAndPreservesSetupEvenWhenVisitorThrows()
+        {
+            var kitchen = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            SceneManager.SetActiveScene(kitchen);
+            var selection = Selection.activeObject = kitchen.GetRootGameObjects().First();
+            int previews = EditorSceneManager.previewSceneCount;
+            var setup = EditorSceneManager.GetSceneManagerSetup().Select(scene => (scene.path, scene.isLoaded, scene.isActive)).ToArray();
+
+            Assert.Throws<InvalidOperationException>(() => SavedSceneScanner.Inspect(paths[2], true, scene =>
+            {
+                Assert.That(EditorSceneManager.IsPreviewScene(scene), Is.True);
+                Assert.That(scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureObjectIdentity>(true)),
+                    Is.Not.Empty);
+                throw new InvalidOperationException("Fixture visitor failed.");
+            }));
+
+            Assert.That(EditorSceneManager.previewSceneCount, Is.EqualTo(previews));
+            Assert.That(EditorSceneManager.GetSceneManagerSetup().Select(scene => (scene.path, scene.isLoaded, scene.isActive)),
+                Is.EqualTo(setup));
+            Assert.That(Selection.activeObject, Is.SameAs(selection));
+        }
+
+        [Test]
+        public void ChangingAnAnimationBindingInvalidatesCatalogAfterTheSceneIsSaved()
+        {
+            AssertValid(GameCatalogCompiler.Generate(game));
+            var kitchen = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            var binding = kitchen.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AnimationBinding>(true)).Single();
+            using var data = new SerializedObject(binding);
+            data.FindProperty("timeoutSeconds").floatValue += 1;
+            data.ApplyModifiedPropertiesWithoutUndo();
+            Assert.That(EditorSceneManager.MarkSceneDirty(kitchen), Is.True);
+            Assert.That(GameCatalogCompiler.Generate(game).Diagnostics.Single().Code, Is.EqualTo("SCENE_DIRTY"));
+            Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+            EditorSceneManager.CloseScene(kitchen, true);
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code, Is.EqualTo("CATALOG_STALE"));
+            AssertValid(GameCatalogCompiler.Generate(game));
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+        }
+
+        [Test]
+        public void DirtyGameConfigBlocksGenerationBuildVerificationAndBatchPreview()
+        {
+            AssertValid(GameCatalogCompiler.Generate(game));
+            var oldStart = EditorSceneManager.playModeStartScene;
+            using var config = new SerializedObject(game);
+            config.FindProperty("contentVersion").intValue = 0;
+            config.ApplyModifiedPropertiesWithoutUndo();
+
+            Assert.That(GameCatalogCompiler.Generate(game).Diagnostics.Single().Code, Is.EqualTo("SOURCE_ASSET_DIRTY"));
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code, Is.EqualTo("SOURCE_ASSET_DIRTY"));
+            if (Application.isBatchMode)
+            {
+                var issue = AdventurePreview.Start(game).Diagnostics.Single(item => item.Code == "SOURCE_ASSET_DIRTY");
+                Assert.That(issue.SourceLocator, Is.EqualTo(AssetDatabase.GetAssetPath(game)));
+                Assert.That(EditorSceneManager.playModeStartScene, Is.EqualTo(oldStart));
             }
         }
 

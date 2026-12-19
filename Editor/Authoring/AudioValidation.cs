@@ -29,7 +29,7 @@ namespace DA2.AdventureFramework.Editor
 
                 if (!cue.Clip)
                     report.Add(new AdventureDiagnostic("AUDIO_CLIP_MISSING", cue.Optional ? AdventureSeverity.Warning : AdventureSeverity.Error,
-                        $"Assign an AudioClip to '{id}'.", report.GameId, "Audio", id, path));
+                        $"Assign an AudioClip to '{id}'.", report.GameId, "Audio", id, path, "Select the cue in the Audio Library and assign a clip."));
                 else if (!EditorUtility.IsPersistent(cue.Clip) || cue.Clip.samples <= 0 || cue.Clip.channels <= 0)
                     report.Error("AUDIO_CLIP_INVALID", "Audio", id, path, "Use an imported, nonempty AudioClip.");
             }
@@ -62,7 +62,8 @@ namespace DA2.AdventureFramework.Editor
                 if (string.IsNullOrWhiteSpace(parameter) || !mixer.GetFloat(parameter, out _))
                     report.Add(new AdventureDiagnostic("AUDIO_MIXER_PARAMETER", AdventureSeverity.Warning,
                         $"{category} will use source gain. Expose the assigned group's volume and enter its parameter name.",
-                        report.GameId, "Audio", category.ToString(), path));
+                        report.GameId, "Audio", category.ToString(), AssetDatabase.GetAssetPath(mixer),
+                        "Expose the routed volume in the Audio Mixer and enter its name in the Audio Library."));
                 else if (!parameters.Add((mixer, parameter)))
                     report.Error("AUDIO_MIXER_PARAMETER_SHARED", "Audio", category.ToString(), path,
                         "Assign a separate exposed volume parameter to each routed category.");

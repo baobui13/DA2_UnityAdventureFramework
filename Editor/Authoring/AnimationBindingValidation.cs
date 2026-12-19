@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using UnityEditor;
 using UnityEditor.Animations;
 using UnityEngine;
 
@@ -23,13 +24,28 @@ namespace DA2.AdventureFramework.Editor
             if (!float.IsFinite(binding.TimeoutSeconds) || binding.TimeoutSeconds <= 0)
                 Error("ANIMATION_TIMEOUT_INVALID", "Set a positive finite cue timeout.");
 
+            var checkedMotions = new HashSet<Motion>();
+            void CheckEvents(Motion motion)
+            {
+                if (!motion || !checkedMotions.Add(motion))
+                    return;
+                if (motion is BlendTree tree)
+                    foreach (var child in tree.children)
+                        CheckEvents(child.motion);
+                else if (motion is AnimationClip clip && AnimationUtility.GetAnimationEvents(clip).Length > 0)
+                    report("ANIMATION_EVENTS_IGNORED", AdventureSeverity.Warning,
+                        $"Animation Events on '{clip.name}' are suppressed while Adventure controls this Animator. Use a rule action for gameplay effects.");
+            }
+
             var stateKeys = new HashSet<ObjectStateKey>();
             foreach (var entry in binding.StateMap)
             {
                 if (!entry.State.IsValid || !stateKeys.Add(entry.State) || (definition != null && !definition.Allows(entry.State)))
                     Error("ANIMATION_STATE_KEY_INVALID", $"Stable key '{entry.State}' must be a unique Object state.");
                 if (!states.TryGetValue(entry.StatePath ?? string.Empty, out var motion) || !motion)
-                    Error("ANIMATION_STABLE_INVALID", $"Stable state '{entry.StatePath}' needs a motion on layer '{binding.Layer}'.");
+                    Error("ANIMATION_STABLE_INVALID", $"Stable state '{entry.StatePath}' needs an unambiguous state with motion on layer '{binding.Layer}'.");
+                else
+                    CheckEvents(motion);
             }
             if (definition == null || definition.Keys.Any(key => !stateKeys.Contains(key)))
                 Error("ANIMATION_STABLE_INCOMPLETE", "Map every authored Object state to a stable Animator state.");
@@ -42,7 +58,9 @@ namespace DA2.AdventureFramework.Editor
                 var severity = cue.Optional ? AdventureSeverity.Warning : AdventureSeverity.Error;
                 if (!states.TryGetValue(cue.StatePath ?? string.Empty, out var motion) || !motion)
                     report("ANIMATION_CUE_STATE_INVALID", severity,
-                        $"Cue '{cue.Key}' needs a state with motion on layer '{binding.Layer}'.");
+                        $"Cue '{cue.Key}' needs an unambiguous state with motion on layer '{binding.Layer}'.");
+                else
+                    CheckEvents(motion);
                 if (!string.IsNullOrEmpty(cue.Trigger) && (!controller || !controller.parameters.Any(parameter =>
                     parameter.name == cue.Trigger && parameter.type == AnimatorControllerParameterType.Trigger)))
                     report("ANIMATION_CUE_PARAMETER_INVALID", severity, $"Cue '{cue.Key}' needs a Trigger named '{cue.Trigger}'.");
@@ -80,7 +98,9 @@ namespace DA2.AdventureFramework.Editor
                     for (int i = overrides.Count - 1; i >= 0; i--)
                         if (motion is AnimationClip clip && overrides[i][clip] is AnimationClip replacement && replacement)
                             motion = replacement;
-                    states[prefix + child.state.name] = motion;
+                    string path = prefix + child.state.name;
+                    if (!states.TryAdd(path, motion))
+                        states[path] = null; // Unity resolves full paths, so ambiguous mappings are invalid.
                 }
                 foreach (var child in current.stateMachines)
                     Scan(child.stateMachine, prefix + child.stateMachine.name + ".");
