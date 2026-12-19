@@ -33,3 +33,9 @@ Select a Scene Node in the Adventure Canvas and choose **Objects** from its insp
 Click **+** in a Scene Node header or choose **Expand Scene** to see its Object Nodes inside that Scene Node. Click **−** to collapse it. More than one scene can stay expanded. Use **Open Additive** on a closed scene to load its objects.
 
 The expanded frame follows its Scene Node and fits its child nodes. Drag or resize children to save their graph layout independently of the scene transforms. Select a child to find its GameObject in the Hierarchy or use the Canvas inspector to rename, duplicate, or delete it. Objects created directly in the Unity Hierarchy appear automatically, including children and inactive GameObjects. Canvas and Hierarchy reflect each other’s selection, naming, duplication, and deletion. Project-only prefab assets appear after you place an instance in a scene. Save the scene to make new nodes eligible for persistent layout, or use **Register Adventure Object** to assign a gameplay ID and arrange the node immediately.
+
+## Author interaction rules
+
+1. Select a registered Object in the Canvas and choose **Create Object Rules…**. Add rules under **Click** or **UseItem**, then configure conditions and actions in evaluation order.
+2. To set a scene or object reference, drag the action's port to a registered destination. You can also choose **Choose on Canvas** and use **Gameplay Link → Connect Here** from the destination's context menu. Removing a gameplay edge clears the reference in the owning rule.
+3. At runtime, configure the active `AdventureBootstrap` with a `StateCatalog` and optionally a `UIDocument` for the inventory HUD. Bind the active gameplay scene's camera and `SceneObjectRegistry`. For a pending scene transition, bind and activate the destination registry before calling `CompleteInteractionTransition` with `prepared: true`. Pass `prepared: false` to cancel the plan when preparation fails.

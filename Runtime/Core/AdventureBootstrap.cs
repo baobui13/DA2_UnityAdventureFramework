@@ -2,6 +2,7 @@ using System;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
+using UnityEngine.UIElements;
 
 namespace DA2.AdventureFramework
 {
@@ -10,6 +11,95 @@ namespace DA2.AdventureFramework
     {
         [SerializeField] private string gameplayPressBinding = "<Mouse>/leftButton";
         private InputAction input;
+        private InputAction release;
+        private Mouse gestureMouse;
+        private InputAction escape;
+        private PointerRouter router;
+        private InventoryHud hud;
+        private InteractionRunner runner;
+        private SceneObjectRegistry interactionRegistry;
+        public AdventureSessionState State { get; private set; }
+        public event Action<InteractionResult> InteractionResolved;
+        public event Action<RuleAction, long> CueEmitted;
+
+        public void ConfigureInteractions(StateCatalog catalog, UIDocument inventoryDocument = null)
+        {
+            if (Current != this || State != null)
+                throw new InvalidOperationException("Configure interactions once on the active Bootstrap.");
+            if (inventoryDocument && inventoryDocument.rootVisualElement == null)
+                throw new InvalidOperationException("Enable the inventory document before configuring interactions.");
+            State = new AdventureSessionState(Session, catalog);
+            State.Changed += BindPresentation;
+            if (inventoryDocument)
+                hud = new InventoryHud(inventoryDocument, State);
+            runner = new InteractionRunner(State, (cue, epoch) =>
+            {
+                if (cue.Kind == ActionKind.ShowFeedback)
+                    hud?.ShowFeedback(cue.Args.Text);
+                CueEmitted?.Invoke(cue, epoch);
+            });
+            router = new PointerRouter(State, hud, DispatchPointerInteraction);
+        }
+
+        private void DispatchPointerInteraction(InteractionRequest request)
+        {
+            var sourceRunner = runner;
+            var result = TryInteract(request);
+            try
+            {
+                if (InteractionResolved != null)
+                    InteractionResolved.Invoke(result);
+                else if (result.Status == InteractionStatus.Accepted)
+                    sourceRunner.CompleteTransition(result, false);
+            }
+            catch (Exception error)
+            {
+                if (result.Status == InteractionStatus.Accepted)
+                    sourceRunner.CompleteTransition(result, false);
+                Debug.LogException(error, this);
+            }
+        }
+
+        public void BindInteractionScene(Camera camera, SceneObjectRegistry registry, LayerMask layers, float planeZ = 0)
+        {
+            if (router == null)
+                throw new InvalidOperationException("Configure interactions before binding a scene.");
+            interactionRegistry = registry;
+            router.Bind(camera, registry, layers, planeZ);
+            BindPresentation(State.Snapshot, State.Selection);
+        }
+
+        public InteractionResult TryInteract(InteractionRequest request)
+        {
+            if (router == null)
+                return new InteractionResult(InteractionStatus.InvalidRequest);
+            var view = Session.Read();
+            if (request.SceneEpoch != view.SceneEpoch)
+                return new InteractionResult(InteractionStatus.StaleTarget);
+            if (view.Status != SessionStatus.Ready || State.IsInteractionModal)
+                return new InteractionResult(InteractionStatus.Busy);
+            return router.TryGetInteractable(request.TargetId, out var binding)
+                ? runner.TryInteract(request, binding.RuleSet) : new InteractionResult(InteractionStatus.StaleTarget);
+        }
+
+        public void SetInteractionModal(bool blocked) => router?.SetModal(blocked);
+
+        private void BindPresentation(SessionSnapshot snapshot, SessionSelection _)
+        {
+            if (interactionRegistry?.SceneId == snapshot.SceneId)
+                interactionRegistry.ApplyPresentation(snapshot);
+        }
+
+        // A successful handoff requires the active destination. The caller may retry after binding it.
+        public InteractionResult CompleteInteractionTransition(InteractionResult accepted, bool prepared)
+        {
+            if (prepared && accepted?.Status == InteractionStatus.Accepted &&
+                (interactionRegistry?.SceneId != accepted.Destination || !interactionRegistry.IsActive))
+                return new InteractionResult(InteractionStatus.InvalidRequest, accepted.RuleId,
+                    diagnostic: "Bind the active destination registry before completing the transition.");
+
+            return runner?.CompleteTransition(accepted, prepared) ?? new InteractionResult(InteractionStatus.InvalidRequest);
+        }
 
         public static AdventureBootstrap Current { get; private set; }
         public SessionGate Session { get; private set; }
@@ -41,6 +131,16 @@ namespace DA2.AdventureFramework
                 Initialize();
         }
 
+        private void LateUpdate() => router?.Dispatch();
+
+        private void OnApplicationFocus(bool focused)
+        {
+            if (focused)
+                return;
+            gestureMouse = null;
+            router?.CancelInput();
+        }
+
         private void OnDisable() => Release();
         private void OnDestroy() => Release();
 
@@ -62,6 +162,13 @@ namespace DA2.AdventureFramework
             input = new InputAction("Gameplay Press", InputActionType.Button, gameplayPressBinding);
             input.performed += OnGameplayPress;
             input.Enable();
+            // A device reset can cancel a button action without performing a release.
+            release = new InputAction("Gameplay Release", InputActionType.Button, gameplayPressBinding, "Press(behavior=1)");
+            release.performed += OnGameplayRelease;
+            release.Enable();
+            escape = new InputAction("Clear Inventory Selection", InputActionType.Button, "<Keyboard>/escape");
+            escape.performed += OnEscape;
+            escape.Enable();
         }
 
         private void Release()
@@ -72,6 +179,21 @@ namespace DA2.AdventureFramework
             Current = null;
             SceneManager.sceneLoaded -= DispatchSceneLoaded;
             Session?.Close();
+            hud?.Dispose();
+            hud = null;
+            router = null;
+            runner = null;
+            if (State != null)
+                State.Changed -= BindPresentation;
+            State = null;
+            interactionRegistry = null;
+            InteractionResolved = null;
+            CueEmitted = null;
+            gestureMouse = null;
+            release?.Dispose();
+            release = null;
+            escape?.Dispose();
+            escape = null;
             GameplayPressed = null;
             SceneLoaded = null;
             if (input != null)
@@ -82,8 +204,27 @@ namespace DA2.AdventureFramework
             }
         }
 
-        private void OnGameplayPress(InputAction.CallbackContext _)
+        private void OnGameplayRelease(InputAction.CallbackContext context)
         {
+            if (router == null || context.control.device is not Mouse mouse || mouse != gestureMouse)
+                return;
+            gestureMouse = null;
+            router.Release(mouse.position.ReadValue());
+        }
+
+        private void OnEscape(InputAction.CallbackContext _) => router?.Escape();
+
+        private void OnGameplayPress(InputAction.CallbackContext context)
+        {
+            if (router != null)
+            {
+                if (context.control.device is Mouse mouse)
+                {
+                    gestureMouse = mouse;
+                    router.Press(mouse.position.ReadValue());
+                }
+                return;
+            }
             var view = Session.Read();
             if (view.Status == SessionStatus.Ready)
                 GameplayPressed?.Invoke(view.SceneEpoch);
