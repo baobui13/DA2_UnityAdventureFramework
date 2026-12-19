@@ -11,11 +11,14 @@ namespace DA2.AdventureFramework
         private readonly Dictionary<string, ObjectBinding> bindings = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, ObjectStateBinding> states = new(StringComparer.OrdinalIgnoreCase);
 
+        private readonly Dictionary<Component, bool> presentationDefaults = new();
+
         private readonly Transform gameplayRoot;
         private readonly Scene scene;
 
         public SceneId SceneId { get; }
         public int Count => identities.Count;
+        internal bool IsActive => scene.isLoaded && gameplayRoot && gameplayRoot.gameObject.activeInHierarchy;
 
         private SceneObjectRegistry(SceneId id, GameObject root)
         {
@@ -59,6 +62,13 @@ namespace DA2.AdventureFramework
                         "Presentation renderers and colliders must belong to the same gameplay root.", out diagnostic);
                 }
 
+                foreach (var renderer in binding.Renderers)
+                    candidate.presentationDefaults.TryAdd(renderer, renderer.enabled);
+                foreach (var collider in binding.Colliders)
+                    candidate.presentationDefaults.TryAdd(collider, collider.enabled);
+                foreach (var collider in binding.Colliders2D)
+                    candidate.presentationDefaults.TryAdd(collider, collider.enabled);
+
                 var keys = new HashSet<ObjectStateKey>();
                 foreach (var presentation in binding.PresentationMap)
                     if (!presentation.State.IsValid || !keys.Add(presentation.State))
@@ -87,6 +97,33 @@ namespace DA2.AdventureFramework
         public bool TryGetBinding(string id, out ObjectBinding binding) => TryGetTargetBinding(bindings, id, out binding);
 
         public bool TryGetStateBinding(string id, out ObjectStateBinding binding) => TryGetTargetBinding(states, id, out binding);
+
+        internal void ApplyPresentation(SessionSnapshot snapshot)
+        {
+            foreach (var id in states.Keys)
+            {
+                if (!TryGetStateBinding(id, out var binding) || !snapshot.TryGetObject(id, out var state))
+                    continue;
+
+                bool mapped = binding.TryGetPresentation(state, out var presentation);
+                foreach (var renderer in binding.Renderers)
+                    if (IsLocal(renderer))
+                        renderer.enabled = mapped ? presentation.Visible : presentationDefaults[renderer];
+                foreach (var collider in binding.Colliders)
+                    if (IsLocal(collider))
+                        collider.enabled = mapped ? presentation.Interactable : presentationDefaults[collider];
+                foreach (var collider in binding.Colliders2D)
+                    if (IsLocal(collider))
+                        collider.enabled = mapped ? presentation.Interactable : presentationDefaults[collider];
+            }
+        }
+
+        internal void OverlapPoint(Vector2 point, ContactFilter2D filter, List<Collider2D> hits)
+        {
+            hits.Clear();
+            if (scene.isLoaded)
+                scene.GetPhysicsScene2D().OverlapPoint(point, filter, hits);
+        }
 
         public AdventureObjectIdentity ResolveCollider(Collider collider) => ResolveOwner(collider);
 

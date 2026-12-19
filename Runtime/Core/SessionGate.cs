@@ -111,7 +111,14 @@ namespace DA2.AdventureFramework
             return true;
         }
 
-        private bool Owns(SessionOperation operation) => operation != null && ReferenceEquals(active, operation);
+        internal long AdvanceSceneEpoch(SessionOperation operation)
+        {
+            if (Owns(operation))
+                epoch = ++lastEpoch;
+            return epoch;
+        }
+
+        internal bool Owns(SessionOperation operation) => operation != null && ReferenceEquals(active, operation);
 
         private void Finish(SessionStatus next)
         {
