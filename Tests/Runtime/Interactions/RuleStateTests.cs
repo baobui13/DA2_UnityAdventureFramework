@@ -124,6 +124,28 @@ namespace DA2.AdventureFramework.Runtime.Tests
         }
 
         [Test]
+        public void ClosingFromASnapshotObserverPreservesCommitAndDropsTheCue()
+        {
+            var set = Rules("door", new TriggerBinding(InteractionTrigger.Click, null,
+                Rule("collect", new RuleAction("give", ActionKind.GiveItem, new ActionArgs("key", 1)),
+                    new RuleAction("feedback", ActionKind.ShowFeedback, new ActionArgs(text: "Collected")))));
+            try
+            {
+                int cues = 0;
+                state.Changed += (_, _) => state.Gate.Close();
+                var runner = new InteractionRunner(state, (_, _) => cues++);
+                var result = runner.TryInteract(
+                    new InteractionRequest("door", InteractionTrigger.Click, null, state.Gate.Read().SceneEpoch), set);
+
+                Assert.That(state.Snapshot.Quantity("key"), Is.EqualTo(1));
+                Assert.That(state.Gate.Read().Status, Is.EqualTo(SessionStatus.Closed));
+                Assert.That(cues, Is.Zero);
+                Assert.That(result.Status, Is.EqualTo(InteractionStatus.Committed));
+            }
+            finally { Object.DestroyImmediate(set); }
+        }
+
+        [Test]
         public void KeyPuzzleKeepsCollectedAndUnlockedAcrossSceneCommits()
         {
             var pickup = Rules("pickup", new TriggerBinding(InteractionTrigger.Click, null,

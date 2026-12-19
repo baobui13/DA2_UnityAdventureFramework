@@ -14,7 +14,7 @@ using MouseButton = UnityEngine.InputSystem.LowLevel.MouseButton;
 
 namespace DA2.AdventureFramework.Runtime.Tests
 {
-    public sealed class KitchenGardenPuzzleTests
+    public sealed partial class KitchenGardenPuzzleTests
     {
         private AdventureBootstrap bootstrap;
         private SceneCoordinator coordinator;
