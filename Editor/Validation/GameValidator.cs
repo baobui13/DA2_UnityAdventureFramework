@@ -82,6 +82,7 @@ namespace DA2.AdventureFramework.Editor
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var scenes = new HashSet<SceneId>();
             var objectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var animationCues = new Dictionary<SceneId, Dictionary<string, HashSet<string>>>();
             var objects = new Dictionary<string, ObjectStateDefinition>(StringComparer.OrdinalIgnoreCase);
             var rules = new List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)>();
             foreach (var entry in game.Scenes)
@@ -114,7 +115,9 @@ namespace DA2.AdventureFramework.Editor
                 if (requireSavedScenes && loaded.IsValid() && loaded.isDirty)
                     report.Error("SCENE_DIRTY", "Scene", id, path, "Save the scene before continuing.");
 
-                Inspect(path, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, collectScene));
+                var cues = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
+                animationCues.TryAdd(entry.SceneId, cues);
+                Inspect(path, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, cues, collectScene));
             }
 
             foreach (string path in included)
@@ -150,7 +153,7 @@ namespace DA2.AdventureFramework.Editor
             }
 
             foreach (var rule in rules)
-                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, report);
+                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], report);
             if (!report.HasErrors)
                 collectDefinitions?.Invoke(objects.Values, rules.Select(rule => rule.Set));
             return report;
@@ -159,7 +162,8 @@ namespace DA2.AdventureFramework.Editor
         private static void ScanGameplay(Scene scene, SceneId id, ValidationReport report,
             HashSet<string> objectIds,
             Dictionary<string, ObjectStateDefinition> objects,
-            List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)> rules, Action<AdventureSceneEntry> collectScene)
+            List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)> rules,
+            Dictionary<string, HashSet<string>> animationCues, Action<AdventureSceneEntry> collectScene)
         {
             var entries = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureSceneEntry>(true)).ToArray();
             if (entries.Length != 1 || entries[0].SceneId != id)
@@ -193,6 +197,12 @@ namespace DA2.AdventureFramework.Editor
             }
 
             collectScene?.Invoke(entry);
+            foreach (var animation in root.GetComponentsInChildren<AnimationBinding>(true))
+                if (!animation.TryGetComponent<AdventureObjectIdentity>(out _))
+                    report.Error("ANIMATION_TARGET_INVALID", "Object", null,
+                        ObjectIdentityValidator.Locate(scene.path, animation.transform),
+                        "Register the owning Object before using this binding.");
+
             var visuals = root.GetComponentsInChildren<ObjectStateBinding>(true);
             foreach (var identity in root.GetComponentsInChildren<AdventureObjectIdentity>(true))
             {
@@ -202,16 +212,25 @@ namespace DA2.AdventureFramework.Editor
                 objectIds.Add(identity.InstanceId);
                 var visual = visuals.FirstOrDefault(binding => string.Equals(binding.TargetId, identity.InstanceId,
                     StringComparison.OrdinalIgnoreCase));
-                if (!visual && !identity.AuthoredDefaults.State.IsValid)
-                    continue;
-                try
+                ObjectStateDefinition definition = null;
+                if (visual || identity.AuthoredDefaults.State.IsValid)
+                    try
+                    {
+                        definition = ObjectStateDefinition.FromBinding(identity, visual);
+                        objects.TryAdd(identity.InstanceId, definition);
+                    }
+                    catch (ArgumentException exception)
+                    {
+                        report.Error("OBJECT_STATE_INVALID", "Object", identity.InstanceId, locator, exception.Message);
+                    }
+
+                if (identity.TryGetComponent<AnimationBinding>(out var animation))
                 {
-                    var definition = ObjectStateDefinition.FromBinding(identity, visual);
-                    objects.TryAdd(identity.InstanceId, definition);
-                }
-                catch (ArgumentException exception)
-                {
-                    report.Error("OBJECT_STATE_INVALID", "Object", identity.InstanceId, locator, exception.Message);
+                    AnimationBindingValidation.Check(animation, definition, (code, severity, message) =>
+                        report.Add(new AdventureDiagnostic(code, severity, message, report.GameId,
+                            "Object", identity.InstanceId, locator)));
+                    animationCues.TryAdd(identity.InstanceId, new HashSet<string>(
+                        animation.CueMap.Select(cue => cue.Key), StringComparer.Ordinal));
                 }
             }
 

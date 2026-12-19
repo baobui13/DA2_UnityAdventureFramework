@@ -7,7 +7,8 @@ namespace DA2.AdventureFramework.Editor
     internal static class RuleReferenceValidator
     {
         internal static void Validate(ObjectRuleSet set, string owner, SceneId source, string bindingLocator,
-            StateCatalog catalog, HashSet<string> objectIds, ValidationReport report)
+            StateCatalog catalog, HashSet<string> objectIds,
+            Dictionary<string, HashSet<string>> animationCues, ValidationReport report)
         {
             string path = AssetDatabase.GetAssetPath(set);
             if (!string.Equals(owner, set.OwnerObjectId, StringComparison.OrdinalIgnoreCase) || !objectIds.Contains(owner))
@@ -66,6 +67,10 @@ namespace DA2.AdventureFramework.Editor
                         if (action == null || string.IsNullOrWhiteSpace(action.ActionId) || !actionIds.Add(action.ActionId) ||
                             !ValidAction(action, owner, catalog, objectIds, index == rule.Actions.Count - 1, changesScene))
                             InvalidOperand($"Action {action?.ActionId} has an invalid operand, type, quantity or position.");
+                        else if (action.Kind == ActionKind.PlayAnimation &&
+                            (!animationCues.TryGetValue(Target(action.Args.Operand, owner), out var cues) ||
+                                !cues.Contains(action.Args.Text)))
+                            InvalidOperand($"Animation cue '{action.Args.Text}' must be mapped on a target in the rule's scene.");
                     }
                 }
             }

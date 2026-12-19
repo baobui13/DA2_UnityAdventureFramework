@@ -4,6 +4,7 @@ using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Build.Profile;
+using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -36,6 +37,105 @@ namespace DA2.AdventureFramework.Editor.Tests
             }
 
             AssetDatabase.DeleteAsset(folder);
+        }
+
+        [Test]
+        public void AddingAnimationBindingBeforeRegistrationLeavesTheObjectRegisterable()
+        {
+            var scene = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            var root = scene.GetRootGameObjects().Single(item => item.name == "Gameplay");
+            var target = new GameObject("Unregistered animation");
+            SceneManager.MoveGameObjectToScene(target, scene);
+            target.transform.SetParent(root.transform);
+            var binding = target.AddComponent<AnimationBinding>();
+            Assert.That(target.GetComponent<AdventureObjectIdentity>(), Is.Null);
+            Assert.That(binding.TargetId, Is.Empty);
+
+            var diagnostic = GameValidator.Validate(game).Diagnostics.Single(item => item.Code == "ANIMATION_TARGET_INVALID");
+            Assert.That(diagnostic.Severity, Is.EqualTo(AdventureSeverity.Error));
+            Assert.That(diagnostic.SourceLocator, Does.Contain("Unregistered animation"));
+
+            var editor = (AnimationBindingInspector)UnityEditor.Editor.CreateEditor(binding);
+            try { Assert.That(editor.CreateInspectorGUI(), Is.Not.Null); }
+            finally { UnityEngine.Object.DestroyImmediate(editor); }
+
+            var identity = ObjectAuthoring.Register(target, scene, game);
+            Assert.That(ObjectAuthoring.IsValidId(identity.InstanceId), Is.True);
+            Assert.That(binding.TargetId, Is.EqualTo(identity.InstanceId));
+            Assert.That(GameValidator.Validate(game).Diagnostics.Select(item => item.Code),
+                Does.Not.Contain("ANIMATION_TARGET_INVALID"));
+        }
+
+        [Test]
+        public void AnimationInspectorPreviewRestoresPoseBeforeSavingAndWhenClosed()
+        {
+            var scene = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            var root = scene.GetRootGameObjects().Single(item => item.name == "Gameplay");
+            root.SetActive(true);
+            var binding = root.GetComponentInChildren<AnimationBinding>();
+            var clip = binding.Animator.runtimeAnimatorController.animationClips.Single(item => item.name == "OpenDoor");
+            var renderer = binding.Animator.GetComponent<SpriteRenderer>();
+            var original = renderer.color;
+            var editor = (AnimationBindingInspector)UnityEditor.Editor.CreateEditor(binding);
+            try
+            {
+                editor.CreateInspectorGUI();
+                Assert.That(editor.BeginPreview(clip), Is.True);
+                editor.Sample(clip.length);
+                Assert.That(renderer.color.g, Is.GreaterThan(original.g));
+                Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+                Assert.That(AnimationMode.InAnimationMode(), Is.False);
+                Assert.That(renderer.color, Is.EqualTo(original));
+
+                Assert.That(editor.BeginPreview(clip), Is.True);
+                editor.Sample(clip.length);
+                Assert.That(renderer.color.g, Is.GreaterThan(original.g));
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(editor);
+                Assert.That(AnimationMode.InAnimationMode(), Is.False);
+                Assert.That(renderer.color, Is.EqualTo(original));
+            }
+        }
+
+        [Test]
+        public void ValidatesFullPathsOnTheSelectedLayerAndOptionalTriggerTypes()
+        {
+            var scene = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            var binding = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AnimationBinding>(true)).Single();
+            var controller = (AnimatorController)binding.Animator.runtimeAnimatorController;
+            var original = controller.layers[0].stateMachine.states.Single(child => child.state.name == "OpenDoor").state;
+            controller.AddLayer("Overlay");
+            controller.layers[1].stateMachine.AddState("OpenDoor").motion = original.motion;
+            controller.AddParameter("Open", AnimatorControllerParameterType.Bool);
+
+            using var data = new SerializedObject(binding);
+            var cue = data.FindProperty("cueMap").GetArrayElementAtIndex(0);
+            cue.FindPropertyRelative("statePath").stringValue = "Overlay.OpenDoor";
+            cue.FindPropertyRelative("trigger").stringValue = "Open";
+            cue.FindPropertyRelative("optional").boolValue = true;
+            data.ApplyModifiedPropertiesWithoutUndo();
+            var warnings = GameValidator.Validate(game);
+            Assert.That(warnings.HasErrors, Is.False);
+            Assert.That(warnings.Diagnostics.Where(item => item.Severity == AdventureSeverity.Warning)
+                .Select(item => item.Code), Is.EquivalentTo(new[] { "ANIMATION_CUE_STATE_INVALID", "ANIMATION_CUE_PARAMETER_INVALID" }));
+
+            cue.FindPropertyRelative("statePath").stringValue = "Base Layer.OpenDoor";
+            cue.FindPropertyRelative("optional").boolValue = false;
+            data.ApplyModifiedPropertiesWithoutUndo();
+            Assert.That(GameValidator.Validate(game).Diagnostics.Single(item => item.Code == "ANIMATION_CUE_PARAMETER_INVALID")
+                .Severity, Is.EqualTo(AdventureSeverity.Error));
+
+            cue.FindPropertyRelative("trigger").stringValue = string.Empty;
+            data.FindProperty("layer").stringValue = "Missing Layer";
+            data.ApplyModifiedPropertiesWithoutUndo();
+            Assert.That(GameValidator.Validate(game).Diagnostics.Select(item => item.Code), Does.Contain("ANIMATION_LAYER_INVALID"));
+
+            data.FindProperty("layer").stringValue = "Base Layer";
+            data.FindProperty("animator").objectReferenceValue = null;
+            data.ApplyModifiedPropertiesWithoutUndo();
+            Assert.That(GameValidator.Validate(game).Diagnostics.Select(item => item.Code), Does.Contain("ANIMATION_ANIMATOR_INVALID"));
         }
 
         [Test]

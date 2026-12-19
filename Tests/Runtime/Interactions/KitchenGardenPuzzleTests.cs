@@ -64,6 +64,155 @@ namespace DA2.AdventureFramework.Runtime.Tests
         }
 
         [UnityTest]
+        public IEnumerator OpenDoorCuePlaysOnceAndRestoreBindsUnlockedPose()
+        {
+            yield return NewGame();
+            var door = FindObject("BackDoor");
+            var animator = door.GetComponent<AnimationBinding>().Animator;
+            var stable = animator.runtimeAnimatorController.animationClips.Single(clip => clip.name == "UnlockedIdle");
+            var events = stable.events;
+            var original = animator.GetComponent<SpriteRenderer>().color;
+            int cueCount = 0;
+            int stateDuringDispatch = 0;
+            bootstrap.CueEmitted += (cue, _) =>
+            {
+                if (cue.Kind == ActionKind.PlayAnimation && cue.Args.Text == "OpenDoor")
+                {
+                    cueCount++;
+                    stateDuringDispatch = animator.GetCurrentAnimatorStateInfo(0).fullPathHash;
+                }
+            };
+
+            try
+            {
+                // There is deliberately no receiver. A restore must suppress the event callback.
+                stable.AddEvent(new AnimationEvent { time = .01f, functionName = "UnexpectedStableAnimationEvent" });
+                Assert.That(IsIn(animator, "LockedIdle"), Is.True);
+                yield return PickUpAndUnlock();
+                Assert.That(State(door.InstanceId), Is.EqualTo("Unlocked"));
+                Assert.That(cueCount, Is.EqualTo(1));
+                Assert.That(stateDuringDispatch, Is.EqualTo(Animator.StringToHash("Base Layer.OpenDoor")));
+
+                var snapshot = bootstrap.State.Snapshot;
+                yield return Until(() => IsIn(animator, "UnlockedIdle"));
+                Assert.That(bootstrap.State.Snapshot, Is.SameAs(snapshot));
+                Assert.That(animator.GetComponent<SpriteRenderer>().color.g, Is.GreaterThan(original.g));
+
+                // Exercise the epoch handoff used by restore, including a visually stale Animator.
+                animator.Play("Base Layer.LockedIdle", 0, 0);
+                animator.Update(0);
+                long epoch = bootstrap.Session.Read().SceneEpoch;
+                Assert.That(bootstrap.Session.TryBeginGameplay(epoch, out var operation), Is.True);
+                var draft = bootstrap.State.BeginDraft(operation);
+                Assert.That(bootstrap.State.TryPublish(draft, clearSelection: true, advanceSceneEpoch: true), Is.True);
+                Assert.That(bootstrap.Session.TryCommitPublishedScene(operation), Is.True);
+                yield return null;
+                Assert.That(IsIn(animator, "UnlockedIdle"), Is.True);
+                Assert.That(animator.fireEvents, Is.False);
+
+                animator.Play("Base Layer.LockedIdle", 0, 0);
+                animator.Update(0);
+                var camera = coordinator.CurrentScene.GetRootGameObjects()
+                    .SelectMany(root => root.GetComponentsInChildren<Camera>()).Single();
+                bootstrap.BindInteractionScene(camera, coordinator.CurrentRegistry, ~0);
+                Assert.That(IsIn(animator, "UnlockedIdle"), Is.True);
+
+                yield return Click(door);
+                yield return AwaitScene(AdditiveSceneLoadingTests.GardenPath, epoch);
+                epoch = bootstrap.Session.Read().SceneEpoch;
+                yield return Click(FindObject("ReturnGate"));
+                yield return AwaitScene(AdditiveSceneLoadingTests.KitchenPath, epoch);
+                animator = FindObject("BackDoor").GetComponent<AnimationBinding>().Animator;
+                Assert.That(IsIn(animator, "UnlockedIdle"), Is.True);
+                Assert.That(cueCount, Is.EqualTo(1));
+            }
+            finally
+            {
+                stable.events = events;
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator OpenDoorTimeoutReturnsToCommittedPoseWithNoGameplayWrite()
+        {
+            yield return NewGame();
+            var binding = FindObject("BackDoor").GetComponent<AnimationBinding>();
+            var animator = binding.Animator;
+            SetTestField(binding, "timeoutSeconds", .15f);
+            animator.speed = 0;
+            LogAssert.Expect(LogType.Warning, new Regex("ANIMATION_CUE_TIMEOUT"));
+            yield return PickUpAndUnlock();
+            var snapshot = bootstrap.State.Snapshot;
+            yield return Until(() => IsIn(animator, "UnlockedIdle"));
+            Assert.That(bootstrap.State.Snapshot, Is.SameAs(snapshot));
+            Assert.That(State(binding.TargetId), Is.EqualTo("Unlocked"));
+        }
+
+        [UnityTest]
+        public IEnumerator DetachingActiveRegistryStopsTheCueAndRestoresStablePose()
+        {
+            yield return NewGame();
+            var binding = FindObject("BackDoor").GetComponent<AnimationBinding>();
+            var animator = binding.Animator;
+            animator.speed = 0;
+            yield return PickUpAndUnlock();
+            Assert.That(IsIn(animator, "OpenDoor"), Is.True);
+            Assert.That(animator.fireEvents, Is.False);
+
+            bootstrap.BindInteractionScene(null, null, ~0);
+
+            Assert.That(animator.gameObject.activeInHierarchy, Is.True);
+            Assert.That(IsIn(animator, "UnlockedIdle"), Is.True);
+            Assert.That(animator.fireEvents, Is.True);
+            Assert.That(State(binding.TargetId), Is.EqualTo("Unlocked"));
+        }
+
+        [UnityTest]
+        public IEnumerator MissingCueAndReplacementKeepStateCommitted()
+        {
+            yield return NewGame();
+            var door = FindObject("BackDoor");
+            var animator = door.GetComponent<AnimationBinding>().Animator;
+            var set = door.GetComponent<ObjectBinding>().RuleSet;
+            var use = set.TriggerBindings.Single(trigger => trigger.Trigger == InteractionTrigger.UseItem);
+            var rule = use.Rules[0];
+            var actions = rule.Actions.ToArray();
+            int dispatched = 0;
+            bootstrap.CueEmitted += (cue, _) =>
+            {
+                if (cue.Kind == ActionKind.PlayAnimation)
+                    dispatched++;
+            };
+
+            // A valid replacement restarts the cue. A missing replacement recovers the committed pose.
+            var replacements = new[]
+            {
+                new RuleAction("replace-cue-test", ActionKind.PlayAnimation, new ActionArgs(text: "OpenDoor")),
+                new RuleAction("missing-cue-test", ActionKind.PlayAnimation, new ActionArgs(text: "MissingCue"))
+            };
+            SetTestField(rule, "actions", actions.Concat(replacements).ToArray());
+            try
+            {
+                LogAssert.Expect(LogType.Warning, new Regex("ANIMATION_CUE_MISSING.*MissingCue"));
+                yield return PickUpAndUnlock();
+                Assert.That(dispatched, Is.EqualTo(3));
+                Assert.That(IsIn(animator, "UnlockedIdle"), Is.True);
+                Assert.That(State(door.InstanceId), Is.EqualTo("Unlocked"));
+            }
+            finally
+            {
+                SetTestField(rule, "actions", actions);
+            }
+        }
+
+        private static void SetTestField<T>(object target, string field, T value) =>
+            target.GetType().GetField(field, System.Reflection.BindingFlags.Instance |
+                System.Reflection.BindingFlags.NonPublic).SetValue(target, value);
+
+        private static bool IsIn(Animator animator, string state) =>
+            animator.GetCurrentAnimatorStateInfo(0).fullPathHash == Animator.StringToHash("Base Layer." + state);
+
+        [UnityTest]
         public IEnumerator ThrowingSceneObserverDoesNotInterruptSceneOwnership()
         {
             yield return NewGame();

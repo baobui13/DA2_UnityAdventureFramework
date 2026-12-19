@@ -3,6 +3,7 @@ using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
+using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
@@ -64,6 +65,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             var garden = CreateScene(gardenPath, gardenId, "Garden", new Color(.13f, .30f, .24f), out var gardenRoot);
             var pickup = CreateObject(kitchenRoot, "BrassKey", -2.5f, new Color(.93f, .74f, .25f), "Available", "Collected", false);
             var door = CreateDoor(folder, kitchenRoot, "BackDoor", 2.5f, out var prefab);
+            AddDoorAnimation(folder, door);
             var spare = CreateDoor(folder, gardenRoot, "SpareDoor", -2.5f, out _, prefab);
             var gate = CreateObject(gardenRoot, "ReturnGate", 2.5f, new Color(.52f, .69f, .86f), "Available");
             string pickupId = pickup.InstanceId;
@@ -82,7 +84,8 @@ namespace DA2.AdventureFramework.Editor.Tests
                         Action(ActionKind.SetFlag, new ActionArgs("heardHint", value: new StateValue(true))), Load(gardenId))),
                 new TriggerBinding(InteractionTrigger.UseItem, null,
                     Rule(new[] { IsState("Locked"), new RuleCondition(ConditionKind.SelectedItemIs, "brassKey") },
-                        Action(ActionKind.ConsumeItem, new ActionArgs("brassKey")), SetState("Unlocked")),
+                        Action(ActionKind.ConsumeItem, new ActionArgs("brassKey")), SetState("Unlocked"),
+                        OpenDoorCue()),
                     Rule(new[] { IsState("Locked") }, Action(ActionKind.GiveItem, new ActionArgs("brassKey")))));
             Rules(folder, gate, new TriggerBinding(InteractionTrigger.Click, null, Rule(Array.Empty<RuleCondition>(), Load(kitchenId))));
 
@@ -162,6 +165,56 @@ namespace DA2.AdventureFramework.Editor.Tests
             Label(root.transform, title, new Vector2(0, 2));
             Assert.That(EditorSceneManager.SaveScene(scene, path), Is.True);
             return scene;
+        }
+
+        internal static RuleAction OpenDoorCue() => Action(ActionKind.PlayAnimation, new ActionArgs(text: "OpenDoor"));
+
+        internal static void AddDoorAnimation(string folder, AdventureObjectIdentity door)
+        {
+            var controller = AnimatorController.CreateAnimatorControllerAtPath(folder + "/BackDoor.controller");
+            var machine = controller.layers[0].stateMachine;
+            var locked = new Color(.65f, .37f, .24f);
+            var unlocked = new Color(.20f, .68f, .39f);
+            AddState("LockedIdle", locked, locked, .5f);
+            AddState("UnlockedIdle", unlocked, unlocked, .5f);
+            AddState("OpenDoor", locked, unlocked, .45f);
+
+            void AddState(string name, Color start, Color end, float duration)
+            {
+                var clip = new AnimationClip { name = name };
+                string[] channels = { "r", "g", "b" };
+                for (int channel = 0; channel < channels.Length; channel++)
+                    AnimationUtility.SetEditorCurve(clip, EditorCurveBinding.FloatCurve("", typeof(SpriteRenderer),
+                        $"m_Color.{channels[channel]}"), AnimationCurve.Linear(0, start[channel], duration, end[channel]));
+                AssetDatabase.AddObjectToAsset(clip, controller);
+                machine.AddState(name).motion = clip;
+            }
+
+            var animator = door.gameObject.AddComponent<Animator>();
+            animator.runtimeAnimatorController = controller;
+            animator.cullingMode = AnimatorCullingMode.AlwaysAnimate;
+            var binding = door.gameObject.AddComponent<AnimationBinding>();
+            using var data = new SerializedObject(binding);
+            data.FindProperty("animator").objectReferenceValue = animator;
+            var stable = data.FindProperty("stateMap");
+            stable.arraySize = 2;
+            SetStable(0, "Locked");
+            SetStable(1, "Unlocked");
+
+            void SetStable(int index, string state)
+            {
+                var entry = stable.GetArrayElementAtIndex(index);
+                entry.FindPropertyRelative("state.value").stringValue = state;
+                entry.FindPropertyRelative("statePath").stringValue = $"Base Layer.{state}Idle";
+            }
+
+            var cues = data.FindProperty("cueMap");
+            cues.arraySize = 1;
+            var cue = cues.GetArrayElementAtIndex(0);
+            cue.FindPropertyRelative("key").stringValue = "OpenDoor";
+            cue.FindPropertyRelative("statePath").stringValue = "Base Layer.OpenDoor";
+            data.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssets();
         }
 
         private static AdventureObjectIdentity CreateDoor(string folder, GameObject root, string name, float x,
