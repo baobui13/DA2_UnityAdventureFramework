@@ -100,27 +100,32 @@ namespace DA2.AdventureFramework
         }
 
         // Call after the destination has been prepared and its registry is ready to bind.
-        public InteractionResult CompleteTransition(InteractionResult plan, bool prepared)
+        public InteractionResult CompleteTransition(InteractionResult plan, bool prepared) =>
+            CompleteTransition(plan, prepared, holdGate: false);
+
+        internal InteractionResult CompleteTransition(InteractionResult plan, bool prepared, bool holdGate)
         {
             if (plan == null || !ReferenceEquals(plan, pending))
                 return new InteractionResult(InteractionStatus.InvalidRequest);
             pending = null;
-            return Finish(prepared ? plan : Error(plan.RuleId, null, "Scene preparation failed."), plan.Draft.Operation);
+            return Finish(prepared ? plan : Error(plan.RuleId, null, "Scene preparation failed."), plan.Draft.Operation, holdGate);
         }
 
-        private InteractionResult Finish(InteractionResult result, SessionOperation operation)
+        private InteractionResult Finish(InteractionResult result, SessionOperation operation, bool holdGate = false)
         {
             var gate = state.Gate;
             if (result.Status == InteractionStatus.Failed)
             {
-                gate.TryRollback(operation);
+                if (!holdGate)
+                    gate.TryRollback(operation);
                 return result;
             }
 
             bool sceneChanged = result.Draft != null && result.Draft.SceneId != state.Snapshot.SceneId;
             if (result.Draft != null && !state.TryPublish(result.Draft, clearSelection: false, advanceSceneEpoch: sceneChanged))
             {
-                gate.TryRollback(operation);
+                if (!holdGate)
+                    gate.TryRollback(operation);
                 return Error(result.RuleId, null, "State publication was rejected.");
             }
 
@@ -134,7 +139,8 @@ namespace DA2.AdventureFramework
                     try { emit(cue, epoch); }
                     catch (Exception error) { failures.Add($"{cue.ActionId}: {error.Message}"); }
 
-            gate.TryCommit(operation);
+            if (!holdGate)
+                gate.TryCommit(operation);
             return new InteractionResult(result.Status == InteractionStatus.NoMatch ? InteractionStatus.NoMatch : InteractionStatus.Committed,
                 result.RuleId, diagnostic: failures.Count == 0 ? null : string.Join("\n", failures));
         }

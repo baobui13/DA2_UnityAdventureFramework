@@ -97,7 +97,7 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
 
                     Assert.That(AdventureBootstrap.Current == null, Is.True);
                     Debug.Log($"DA2_RELOAD_PASS: {ReloadOptions[Progress / 2]}, pass {Progress % 2 + 1}. " +
-                        "One bootstrap, one input callback and one scene-loaded callback.");
+                        "One bootstrap, one input callback, one scene-loaded callback, coordinator New Game and restart.");
                     int next = Progress + 1;
                     SessionState.SetInt(ProgressKey, next);
                     if (next == ReloadOptions.Length * 2)
@@ -229,7 +229,26 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
                 .Single(component => component);
             Assert.That(marker.SceneId.IsValid, Is.True);
             Assert.That(marker.GameplayRoot.activeInHierarchy, Is.False);
+            var id = marker.SceneId;
             yield return SceneManager.UnloadSceneAsync(scene);
+
+            bootstrap.ConfigureInteractions(new StateCatalog(Array.Empty<ItemDefinition>(), Array.Empty<StateDefinition>(),
+                Array.Empty<ObjectStateDefinition>(), new[] { id }));
+            var coordinator = bootstrap.ConfigureScenes(id, new Dictionary<SceneId, string> { [id] = entry }, ~0,
+                EditorSceneManager.LoadSceneAsyncInPlayMode);
+            long epoch = bootstrap.Session.Read().SceneEpoch;
+            for (int restart = 0; restart < 2; restart++)
+            {
+                Assert.That(coordinator.TryNewGame(), Is.True);
+                Assert.That(coordinator.TryNewGame(), Is.False);
+                for (int frame = 0; frame < 240 && bootstrap.Session.Read().Status == SessionStatus.Busy; frame++)
+                    yield return null;
+                Assert.That(bootstrap.Session.Read().Status, Is.EqualTo(SessionStatus.Ready), coordinator.LastError);
+                Assert.That(bootstrap.Session.Read().SceneEpoch, Is.GreaterThan(epoch));
+                Assert.That(SceneManager.GetActiveScene().path, Is.EqualTo(entry));
+                Assert.That(coordinator.CurrentRegistry.SceneId, Is.EqualTo(id));
+                epoch = bootstrap.Session.Read().SceneEpoch;
+            }
         }
 
         private static void Finish(int exitCode)
@@ -271,7 +290,14 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
             Assert.That(setup.Status, Is.EqualTo(CommandStatus.Success), setup.Diagnostic?.Message);
             var game = setup.Value;
             string bootstrap = AssetDatabase.GetAssetPath(game.BootstrapScene);
-            SessionState.SetString(EntryKey, AssetDatabase.GUIDToAssetPath(game.Scenes.Single().UnityGuid));
+            string entryPath = AssetDatabase.GUIDToAssetPath(game.Scenes.Single().UnityGuid);
+            SessionState.SetString(EntryKey, entryPath);
+            var entryScene = EditorSceneManager.OpenScene(entryPath, OpenSceneMode.Single);
+            var root = entryScene.GetRootGameObjects().Select(item => item.GetComponent<AdventureSceneEntry>())
+                .Single(component => component).GameplayRoot;
+            var camera = new GameObject("Gameplay Camera", typeof(Camera), typeof(AudioListener));
+            camera.transform.SetParent(root.transform);
+            Assert.That(EditorSceneManager.SaveScene(entryScene), Is.True);
             EditorSceneManager.OpenScene(bootstrap, OpenSceneMode.Single);
             EditorSceneManager.playModeStartScene = null;
         }

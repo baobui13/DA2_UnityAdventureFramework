@@ -120,6 +120,25 @@ namespace DA2.AdventureFramework
 
         internal bool Owns(SessionOperation operation) => operation != null && ReferenceEquals(active, operation);
 
+        internal bool TryCommitPublishedScene(SessionOperation operation)
+        {
+            if (!Owns(operation))
+                return false;
+
+            Finish(SessionStatus.Ready);
+            return true;
+        }
+
+        internal bool TryReturnToMenu(SessionOperation operation)
+        {
+            if (!Owns(operation))
+                return false;
+
+            epoch = ++lastEpoch;
+            Finish(SessionStatus.Menu);
+            return true;
+        }
+
         private void Finish(SessionStatus next)
         {
             active = null;

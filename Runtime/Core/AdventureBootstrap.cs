@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
@@ -16,9 +17,12 @@ namespace DA2.AdventureFramework
         private InputAction escape;
         private PointerRouter router;
         private InventoryHud hud;
+        private UIDocument inventoryDocument;
+        private SceneRecoveryHud recoveryHud;
         private InteractionRunner runner;
         private SceneObjectRegistry interactionRegistry;
         public AdventureSessionState State { get; private set; }
+        public SceneCoordinator Scenes { get; private set; }
         public event Action<InteractionResult> InteractionResolved;
         public event Action<RuleAction, long> CueEmitted;
 
@@ -29,6 +33,7 @@ namespace DA2.AdventureFramework
             if (inventoryDocument && inventoryDocument.rootVisualElement == null)
                 throw new InvalidOperationException("Enable the inventory document before configuring interactions.");
             State = new AdventureSessionState(Session, catalog);
+            this.inventoryDocument = inventoryDocument;
             State.Changed += BindPresentation;
             if (inventoryDocument)
                 hud = new InventoryHud(inventoryDocument, State);
@@ -41,6 +46,18 @@ namespace DA2.AdventureFramework
             router = new PointerRouter(State, hud, DispatchPointerInteraction);
         }
 
+        public SceneCoordinator ConfigureScenes(SceneId entry, IEnumerable<KeyValuePair<SceneId, string>> locations,
+            LayerMask layers, Func<string, LoadSceneParameters, AsyncOperation> previewLoader = null)
+        {
+            if (Current != this || State == null || Scenes != null)
+                throw new InvalidOperationException("Configure scenes once after configuring interactions.");
+
+            Scenes = new SceneCoordinator(this, entry, locations, layers, previewLoader);
+            if (inventoryDocument)
+                recoveryHud = new SceneRecoveryHud(inventoryDocument, Scenes);
+            return Scenes;
+        }
+
         private void DispatchPointerInteraction(InteractionRequest request)
         {
             var sourceRunner = runner;
@@ -49,12 +66,12 @@ namespace DA2.AdventureFramework
             {
                 if (InteractionResolved != null)
                     InteractionResolved.Invoke(result);
-                else if (result.Status == InteractionStatus.Accepted)
+                else if (result.Status == InteractionStatus.Accepted && Scenes == null)
                     sourceRunner.CompleteTransition(result, false);
             }
             catch (Exception error)
             {
-                if (result.Status == InteractionStatus.Accepted)
+                if (result.Status == InteractionStatus.Accepted && Scenes == null)
                     sourceRunner.CompleteTransition(result, false);
                 Debug.LogException(error, this);
             }
@@ -78,8 +95,11 @@ namespace DA2.AdventureFramework
                 return new InteractionResult(InteractionStatus.StaleTarget);
             if (view.Status != SessionStatus.Ready || State.IsInteractionModal)
                 return new InteractionResult(InteractionStatus.Busy);
-            return router.TryGetInteractable(request.TargetId, out var binding)
+            var result = router.TryGetInteractable(request.TargetId, out var binding)
                 ? runner.TryInteract(request, binding.RuleSet) : new InteractionResult(InteractionStatus.StaleTarget);
+            if (result.Status == InteractionStatus.Accepted)
+                Scenes?.Accept(result);
+            return result;
         }
 
         public void SetInteractionModal(bool blocked) => router?.SetModal(blocked);
@@ -93,6 +113,10 @@ namespace DA2.AdventureFramework
         // A successful handoff requires the active destination. The caller may retry after binding it.
         public InteractionResult CompleteInteractionTransition(InteractionResult accepted, bool prepared)
         {
+            if (Scenes != null)
+                return new InteractionResult(InteractionStatus.InvalidRequest, accepted?.RuleId,
+                    diagnostic: "The scene coordinator owns this transition.");
+
             if (prepared && accepted?.Status == InteractionStatus.Accepted &&
                 (interactionRegistry?.SceneId != accepted.Destination || !interactionRegistry.IsActive))
                 return new InteractionResult(InteractionStatus.InvalidRequest, accepted.RuleId,
@@ -100,6 +124,12 @@ namespace DA2.AdventureFramework
 
             return runner?.CompleteTransition(accepted, prepared) ?? new InteractionResult(InteractionStatus.InvalidRequest);
         }
+
+        internal InteractionResult CompleteCoordinatedTransition(InteractionResult accepted) =>
+            runner.CompleteTransition(accepted, prepared: true, holdGate: true);
+
+        internal void CancelCoordinatedTransition(InteractionResult accepted) =>
+            runner.CompleteTransition(accepted, prepared: false, holdGate: true);
 
         public static AdventureBootstrap Current { get; private set; }
         public SessionGate Session { get; private set; }
@@ -179,6 +209,11 @@ namespace DA2.AdventureFramework
             Current = null;
             SceneManager.sceneLoaded -= DispatchSceneLoaded;
             Session?.Close();
+            recoveryHud?.Dispose();
+            recoveryHud = null;
+            Scenes?.Dispose();
+            Scenes = null;
+            inventoryDocument = null;
             hud?.Dispose();
             hud = null;
             router = null;
@@ -233,8 +268,13 @@ namespace DA2.AdventureFramework
         private static void DispatchSceneLoaded(Scene scene, LoadSceneMode _)
         {
             var owner = Current;
-            if (owner && owner.Session != null)
-                owner.SceneLoaded?.Invoke(scene);
+            var observers = owner ? owner.SceneLoaded : null;
+            if (observers == null)
+                return;
+
+            foreach (Action<Scene> observer in observers.GetInvocationList())
+                try { observer(scene); }
+                catch (Exception error) { Debug.LogException(error, owner); }
         }
     }
 }
