@@ -631,6 +631,29 @@ namespace DA2.AdventureFramework.Editor
             if (node.HasWarning)
                 inspector.Add(new HelpBox("Use Manage Objects to resolve the missing or duplicate ID.", HelpBoxMessageType.Warning));
 
+            var editInstance = new Button(() =>
+            {
+                if (node.Target)
+                {
+                    Selection.activeGameObject = node.Target;
+                    EditorGUIUtility.PingObject(node.Target);
+                }
+            }) { text = "Edit Instance" };
+            editInstance.SetEnabled(node.Target);
+            inspector.Add(editInstance);
+
+            if (node.Target && PrefabUtility.GetCorrespondingObjectFromSource(node.Target))
+            {
+                var editPrefab = new Button(() => Run(() =>
+                {
+                    string path = PrefabUtility.GetPrefabAssetPathOfNearestInstanceRoot(node.Target);
+                    var prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
+                    ObjectAuthoring.EditPrefab(PrefabCatalog.GetReference(prefab));
+                })) { text = "Edit Prefab" };
+                editPrefab.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+                inspector.Add(editPrefab);
+            }
+
             if (!node.Object)
             {
                 var register = new Button(() => Run(() => RegisterObject(node.Target, node.Target.scene)))

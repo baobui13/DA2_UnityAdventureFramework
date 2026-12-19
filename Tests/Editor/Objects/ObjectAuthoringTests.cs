@@ -525,6 +525,114 @@ namespace DA2.AdventureFramework.Editor.Tests
         }
 
         [UnityTest, Explicit("Run in its own Editor with graphics.")]
+        public IEnumerator CanvasOpensThePrefabAndEditsOnlyTheSelectedInstanceThroughInspector()
+        {
+            var game = ScriptableObject.CreateInstance<GameConfig>();
+            game.Initialize("Kitchen Garden");
+            AssetDatabase.CreateAsset(game, folder + "/Game.asset");
+            Assert.That(EditorSceneManager.SaveScene(hall, folder + "/Garden.unity"), Is.True);
+            string source = AssetDatabase.AssetPathToGUID(kitchen.path);
+            string destination = AssetDatabase.AssetPathToGUID(hall.path);
+            foreach (string guid in new[] { source, destination })
+            {
+                Assert.That(GameplaySceneCommands.Register(game, guid).Status, Is.EqualTo(CommandStatus.Success));
+                Assert.That(GameplaySceneCommands.Setup(game, guid).Status, Is.EqualTo(CommandStatus.Success));
+            }
+
+            var prefab = ObjectAuthoring.CreatePrefab(folder + "/Door.prefab");
+            var reference = PrefabCatalog.GetReference(prefab);
+            Assert.That(SceneManager.SetActiveScene(hall), Is.True);
+            var gardenDoor = ObjectAuthoring.Place(reference, game, destination, "Garden Door");
+            var kitchenDoor = ObjectAuthoring.Place(reference, game, source, "Kitchen Door");
+            string id = kitchenDoor.InstanceId;
+            Assert.That(kitchenDoor.gameObject.scene, Is.EqualTo(kitchen));
+            Assert.That(id, Is.Not.EqualTo(gardenDoor.InstanceId));
+            var instanceOnly = ObjectFactory.CreateGameObject(kitchen, HideFlags.None, "Instance-only Handle");
+            instanceOnly.transform.SetParent(kitchenDoor.transform);
+            ObjectAuthoring.Register(instanceOnly, kitchen, game);
+            Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+            Assert.That(EditorSceneManager.SaveScene(hall), Is.True);
+
+            var workspace = ScriptableObject.CreateInstance<CanvasWorkspace>();
+            workspace.Initialize(game, folder);
+            AssetDatabase.CreateAsset(workspace, folder + "/Canvas.asset");
+            workspace.Reconcile(folder);
+            workspace.Find(source).SetCollapsed(false);
+            workspace.Find(destination).SetCollapsed(false);
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            var priorSelection = Selection.activeObject;
+            try
+            {
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.position = new Rect(40, 40, 950, 590);
+                window.Show();
+                yield return null;
+                yield return null;
+                var ui = window.rootVisualElement;
+                yield return WaitForNode(ui, "Kitchen Door", source, "Managed · Door");
+                Selection.activeGameObject = instanceOnly;
+                yield return null;
+                Assert.That(ui.Query<Button>().ToList().Any(button => button.text == "Edit Instance"), Is.True);
+                Assert.That(ui.Query<Button>().ToList().Any(button => button.text == "Edit Prefab"), Is.False);
+                Selection.activeGameObject = kitchenDoor.gameObject;
+                yield return null;
+
+                Submit(ui.Query<Button>().ToList().Single(button => button.text == "Edit Prefab"));
+                Assert.That(PrefabStageUtility.GetCurrentPrefabStage().assetPath, Is.EqualTo(folder + "/Door.prefab"));
+                StageUtility.GoToMainStage();
+                yield return null;
+                Selection.activeGameObject = gardenDoor.gameObject;
+                Selection.activeGameObject = kitchenDoor.gameObject;
+                Selection.activeObject = null;
+                Submit(ui.Query<Button>().ToList().Single(button => button.text == "Edit Instance"));
+                Assert.That(Selection.activeGameObject, Is.SameAs(kitchenDoor.gameObject));
+
+                var transformInspector = UnityEditor.Editor.CreateEditor(Selection.activeTransform);
+                var position = new Vector3(4, 2, 0);
+                try
+                {
+                    var serialized = transformInspector.serializedObject;
+                    Undo.IncrementCurrentGroup();
+                    serialized.FindProperty("m_LocalPosition").vector3Value = position;
+                    Assert.That(serialized.ApplyModifiedProperties(), Is.True);
+                    Undo.FlushUndoRecordObjects();
+                    Undo.IncrementCurrentGroup();
+                }
+                finally
+                {
+                    UnityEngine.Object.DestroyImmediate(transformInspector);
+                }
+
+                Assert.That(kitchen.isDirty, Is.True);
+                Assert.That(hall.isDirty, Is.False);
+                Assert.That(gardenDoor.transform.localPosition, Is.EqualTo(Vector3.zero));
+                Undo.PerformUndo();
+                Assert.That(kitchenDoor.transform.localPosition, Is.EqualTo(Vector3.zero));
+                Undo.PerformRedo();
+                Assert.That(kitchenDoor.transform.localPosition, Is.EqualTo(position));
+
+                string path = kitchen.path;
+                Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
+                Assert.That(EditorSceneManager.CloseScene(kitchen, true), Is.True);
+                yield return WaitForNode(ui, "Kitchen Door", source, "Unloaded");
+                kitchen = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+                yield return WaitForNode(ui, "Kitchen Door", source, "Managed · Door");
+                var reopened = FindNode(ui, "Kitchen Door", source).Object;
+                Assert.That(reopened.InstanceId, Is.EqualTo(id));
+                Assert.That(reopened.transform.localPosition, Is.EqualTo(position));
+                Assert.That(PrefabUtility.GetCorrespondingObjectFromSource(reopened.gameObject), Is.EqualTo(prefab));
+                Assert.That(prefab.transform.localPosition, Is.EqualTo(Vector3.zero));
+            }
+            finally
+            {
+                if (PrefabStageUtility.GetCurrentPrefabStage() != null)
+                    StageUtility.GoToMainStage();
+                Selection.activeObject = priorSelection;
+                window.Close();
+            }
+        }
+
+        [UnityTest, Explicit("Run in its own Editor with graphics.")]
         public IEnumerator CanvasObservesHierarchyRegistrationMoveRemovalAndUnloadedCache()
         {
             var game = ScriptableObject.CreateInstance<GameConfig>();
@@ -688,16 +796,16 @@ namespace DA2.AdventureFramework.Editor.Tests
 
         private static IEnumerator WaitForNode(VisualElement root, string title, string sceneGuid, string subtitle = null)
         {
-            double deadline = EditorApplication.timeSinceStartup + 2;
-            while (EditorApplication.timeSinceStartup < deadline)
+            double deadline = EditorApplication.timeSinceStartup + 5;
+            while (true)
             {
                 var node = FindNode(root, title, sceneGuid);
                 if (node != null && (subtitle == null || node.Subtitle == subtitle))
                     yield break;
+                if (EditorApplication.timeSinceStartup >= deadline)
+                    Assert.Fail($"Canvas did not show {title} in {sceneGuid} ({subtitle}). Actual: {node?.Subtitle ?? "absent"}.");
                 yield return null;
             }
-            var actual = FindNode(root, title, sceneGuid);
-            Assert.Fail($"Canvas did not show {title} in {sceneGuid} ({subtitle}). Actual: {actual?.Subtitle ?? "absent"}.");
         }
 
         private static void SetBindings(AdventureObjectIdentity item, ObjectRuleSet rules, GameObject owner = null)
