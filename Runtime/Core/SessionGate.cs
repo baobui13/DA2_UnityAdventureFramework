@@ -26,12 +26,15 @@ namespace DA2.AdventureFramework
         public long SceneEpoch { get; }
         internal SessionStatus PreviousStatus { get; }
         internal bool StartsNewGame { get; }
+        internal bool RestoresSnapshot { get; }
+        internal bool ResetsPresentation => StartsNewGame || RestoresSnapshot;
 
-        internal SessionOperation(long sceneEpoch, SessionStatus previousStatus, bool startsNewGame)
+        internal SessionOperation(long sceneEpoch, SessionStatus previousStatus, bool startsNewGame, bool restoresSnapshot)
         {
             SceneEpoch = sceneEpoch;
             PreviousStatus = previousStatus;
             StartsNewGame = startsNewGame;
+            RestoresSnapshot = restoresSnapshot;
         }
     }
 
@@ -44,6 +47,8 @@ namespace DA2.AdventureFramework
         private long revision;
         private SessionOperation active;
 
+        internal bool IsResettingPresentation => active?.ResetsPresentation == true;
+
         public SessionView Read() => new(status, epoch, revision);
 
         public bool TryBeginNewGame(out SessionOperation operation)
@@ -53,6 +58,13 @@ namespace DA2.AdventureFramework
                 return false;
 
             return Begin(true, out operation);
+        }
+
+        internal bool TryBeginRestore(out SessionOperation operation)
+        {
+            operation = null;
+            return (status is SessionStatus.Menu or SessionStatus.Ready) &&
+                Begin(false, out operation, restoresSnapshot: true);
         }
 
         public bool TryBeginGameplay(long sceneEpoch, out SessionOperation operation)
@@ -69,7 +81,7 @@ namespace DA2.AdventureFramework
             if (!Owns(operation))
                 return false;
 
-            if (operation.StartsNewGame || sceneChanged)
+            if (operation.ResetsPresentation || sceneChanged)
                 epoch = ++lastEpoch;
             Finish(SessionStatus.Ready);
             return true;
@@ -103,9 +115,9 @@ namespace DA2.AdventureFramework
             Finish(SessionStatus.Closed);
         }
 
-        private bool Begin(bool startsNewGame, out SessionOperation operation)
+        private bool Begin(bool startsNewGame, out SessionOperation operation, bool restoresSnapshot = false)
         {
-            active = operation = new SessionOperation(epoch, status, startsNewGame);
+            active = operation = new SessionOperation(epoch, status, startsNewGame, restoresSnapshot);
             status = SessionStatus.Busy;
             revision++;
             return true;

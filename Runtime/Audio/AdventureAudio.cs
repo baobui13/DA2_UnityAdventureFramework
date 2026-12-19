@@ -102,11 +102,7 @@ namespace DA2.AdventureFramework
                 Unit(profile?.AmbienceGain ?? 1), profile?.AmbiencePan ?? 0);
         }
 
-        internal void ClearScene()
-        {
-            ClearVoices(includeGlobal: true);
-            Bind(default, -1);
-        }
+        internal void ClearScene() => Bind(default, -1, resetOneShots: true);
 
         internal void Emit(string id, long sceneEpoch, bool global, Transform target)
         {

@@ -68,6 +68,24 @@ namespace DA2.AdventureFramework
             return true;
         }
 
+        // The save layer resolves and validates content before submitting a snapshot for handoff.
+        internal bool TryRestoreSnapshot(SessionSnapshot snapshot)
+        {
+            if (disposed || running || snapshot == null || !snapshot.BelongsTo(bootstrap.State.Catalog) ||
+                !paths.ContainsKey(snapshot.SceneId) || !gate.TryBeginRestore(out var operation))
+                return false;
+
+            var draft = bootstrap.State.BeginRestore(operation, snapshot);
+            if (draft == null)
+            {
+                gate.TryRollback(operation);
+                return false;
+            }
+
+            Start(Transition(draft, null));
+            return true;
+        }
+
         public bool TryReturnToMenu()
         {
             if (disposed || running || gate.Read().Status != SessionStatus.Faulted || !gate.TryBeginNewGame(out var operation))
@@ -178,27 +196,37 @@ namespace DA2.AdventureFramework
                 try
                 {
                     if (!reuse && source?.Root)
+                    {
+                        bootstrap.ReleaseSceneAnimation();
                         source.Root.SetActive(false);
+                    }
                     if (!MakeActive(target.Scene))
                         throw new InvalidOperationException("Unity rejected the destination active scene.");
                     target.Root.SetActive(true);
                     if (!target.IsReady || (CheckReadiness != null && !CheckReadiness(target.Scene)) || !target.IsReady)
                         throw new InvalidOperationException("Destination readiness check failed.");
-                    bootstrap.BindInteractionScene(target.Camera, target.Registry, layers);
+                    bootstrap.StageInteractionScene(target.Camera, target.Registry, layers);
                     current = target;
-                    committed = plan == null
-                        ? bootstrap.State.TryPublish(draft, clearSelection: true, advanceSceneEpoch: true)
-                        : bootstrap.CompleteCoordinatedTransition(plan).Status == InteractionStatus.Committed;
+                    if (plan == null)
+                        committed = bootstrap.State.TryPublish(draft, clearSelection: true, advanceSceneEpoch: true);
+                    else
+                    {
+                        var result = bootstrap.CompleteCoordinatedTransition(plan);
+                        committed = result.Status == InteractionStatus.Committed;
+                        if (committed && result.Diagnostic != null)
+                            Debug.LogWarning($"[PRESENTATION_CUE] Rule '{result.RuleId}': {result.Diagnostic}", bootstrap);
+                    }
                     if (!committed)
                         error = "The session rejected the scene commit.";
                 }
                 catch (Exception exception) { error = exception.Message; }
             }
 
+            if (disposed)
+                yield break;
+
             if (committed)
             {
-                if (plan == null)
-                    bootstrap.ResetAudioOneShots();
                 if (source != null && source != target)
                     yield return Clean(source.Scene);
                 if (target.IsReady)
@@ -248,6 +276,7 @@ namespace DA2.AdventureFramework
 
         private bool ResetSceneBindings()
         {
+            bootstrap.ClearScenePresentation();
             foreach (var scene in owned)
                 Isolate(scene);
             return Restore(bootstrapScene, null);
@@ -261,7 +290,8 @@ namespace DA2.AdventureFramework
                     return false;
                 if (source != null)
                     source.Root.SetActive(true);
-                bootstrap.BindInteractionScene(source?.Camera, source?.Registry, layers);
+                bootstrap.StageInteractionScene(source?.Camera, source?.Registry, layers);
+                bootstrap.RerenderPresentation();
                 return source == null || source.IsReady;
             }
             catch (Exception)

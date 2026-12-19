@@ -12,8 +12,10 @@ namespace DA2.AdventureFramework
         private readonly AdventureSessionState state;
         private readonly VisualElement root;
         private readonly VisualElement slots = new() { pickingMode = PickingMode.Ignore };
-        private readonly Label feedback = new() { pickingMode = PickingMode.Ignore };
+        private readonly Label feedback = new() { name = "adventure-feedback", pickingMode = PickingMode.Ignore };
         private Button pressedControl;
+        private SessionSnapshot rendered;
+        private string renderedSelection;
         public int GestureVersion { get; private set; }
 
         public InventoryHud(UIDocument document, AdventureSessionState state)
@@ -32,8 +34,6 @@ namespace DA2.AdventureFramework
             root.Add(feedback);
             root.RegisterCallback<PointerDownEvent>(OnDown, TrickleDown.TrickleDown);
             root.RegisterCallback<PointerUpEvent>(OnUp, TrickleDown.TrickleDown);
-            state.Changed += Render;
-            Render(state.Snapshot, state.Selection);
         }
 
         private static bool IsBlocking(VisualElement element)
@@ -77,10 +77,14 @@ namespace DA2.AdventureFramework
             return IsBlocking(panel.Pick(position));
         }
 
-        public void ShowFeedback(string text) => feedback.text = text;
+        public void ShowFeedback(string text) => feedback.text = text ?? string.Empty;
 
-        private void Render(SessionSnapshot snapshot, SessionSelection selection)
+        internal void Render(SessionSnapshot snapshot, SessionSelection selection, bool rebuild)
         {
+            if (!rebuild && ReferenceEquals(rendered, snapshot) && renderedSelection == selection.CurrentItemId)
+                return;
+            rendered = snapshot;
+            renderedSelection = selection.CurrentItemId;
             slots.Clear();
             foreach (var item in snapshot.Inventory.OrderBy(item => item.Key, StringComparer.Ordinal))
             {
@@ -107,7 +111,6 @@ namespace DA2.AdventureFramework
 
         public void Dispose()
         {
-            state.Changed -= Render;
             root.UnregisterCallback<PointerDownEvent>(OnDown, TrickleDown.TrickleDown);
             root.UnregisterCallback<PointerUpEvent>(OnUp, TrickleDown.TrickleDown);
             slots.RemoveFromHierarchy();

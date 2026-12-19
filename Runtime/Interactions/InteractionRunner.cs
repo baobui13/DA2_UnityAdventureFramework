@@ -51,16 +51,16 @@ namespace DA2.AdventureFramework
     public sealed class InteractionRunner
     {
         private readonly AdventureSessionState state;
-        private readonly Action<RuleAction, long, string> emit;
+        private readonly Func<PresentationBatch, string> present;
         private InteractionResult pending;
 
         public InteractionRunner(AdventureSessionState state, Action<RuleAction, long> emit = null)
-            : this(state, emit == null ? null : (cue, epoch, _) => emit(cue, epoch)) { }
+            : this(state, emit == null ? null : batch => batch.Dispatch(state.Gate, (cue, _) => emit(cue, batch.Epoch))) { }
 
-        internal InteractionRunner(AdventureSessionState state, Action<RuleAction, long, string> emit)
+        internal InteractionRunner(AdventureSessionState state, Func<PresentationBatch, string> present)
         {
             this.state = state ?? throw new ArgumentNullException(nameof(state));
-            this.emit = emit;
+            this.present = present;
         }
 
         public InteractionResult TryInteract(InteractionRequest request, ObjectRuleSet ruleSet)
@@ -135,19 +135,25 @@ namespace DA2.AdventureFramework
             }
 
             if (!gate.Owns(operation))
-                return Error(result.RuleId, null, "The interaction operation is no longer current.");
+            {
+                // A snapshot observer can close the session after publication.
+                return result.Draft != null
+                    ? new InteractionResult(InteractionStatus.Committed, result.RuleId)
+                    : Error(result.RuleId, null, "The interaction operation is no longer current.");
+            }
 
-            var failures = new List<string>();
-            long epoch = gate.Read().SceneEpoch;
-            if (emit != null && result.Cues != null)
-                foreach (var cue in result.Cues)
-                    try { emit(cue, epoch, result.TargetId); }
-                    catch (Exception error) { failures.Add($"{cue.ActionId}: {error.Message}"); }
+            string diagnostic = null;
+            if (present != null)
+            {
+                var batch = new PresentationBatch(operation, gate.Read().SceneEpoch, result.TargetId, result.Cues);
+                try { diagnostic = present(batch); }
+                catch (Exception error) { diagnostic = error.Message; }
+            }
 
             if (!holdGate)
                 gate.TryCommit(operation);
             return new InteractionResult(result.Status == InteractionStatus.NoMatch ? InteractionStatus.NoMatch : InteractionStatus.Committed,
-                result.RuleId, diagnostic: failures.Count == 0 ? null : string.Join("\n", failures));
+                result.RuleId, diagnostic: diagnostic);
         }
 
         private InteractionResult Plan(InteractionRequest request, ObjectRuleSet set, SessionSnapshot snapshot, SessionDraft draft)

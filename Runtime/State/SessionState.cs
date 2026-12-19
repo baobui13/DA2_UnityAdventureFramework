@@ -30,6 +30,8 @@ namespace DA2.AdventureFramework
             new ReadOnlyDictionary<string, T>(entries == null
                 ? new Dictionary<string, T>(comparer) : new Dictionary<string, T>(entries, comparer));
 
+        internal bool BelongsTo(StateCatalog candidate) => ReferenceEquals(catalog, candidate);
+
         public int Quantity(string id) => id != null && Inventory.TryGetValue(id, out int count) ? count : 0;
 
         public bool TryGetFlag(string id, out StateValue value)
@@ -72,15 +74,17 @@ namespace DA2.AdventureFramework
         internal bool Failed { get; private set; }
         public SceneId SceneId { get; private set; }
 
-        internal SessionDraft(StateCatalog catalog, SessionOperation operation, SessionSnapshot baseline)
+        internal SessionDraft(StateCatalog catalog, SessionOperation operation, SessionSnapshot baseline,
+            SessionSnapshot restored = null)
         {
             this.catalog = catalog;
             Operation = operation;
             Origin = baseline;
-            SceneId = operation.StartsNewGame ? default : baseline.SceneId;
-            inventory = operation.StartsNewGame ? new(StringComparer.Ordinal) : new(baseline.Inventory, StringComparer.Ordinal);
-            flags = operation.StartsNewGame ? new(StringComparer.Ordinal) : new(baseline.Flags, StringComparer.Ordinal);
-            objects = operation.StartsNewGame ? new(StringComparer.OrdinalIgnoreCase) : new(baseline.Objects, StringComparer.OrdinalIgnoreCase);
+            var content = restored ?? (operation.StartsNewGame ? null : baseline);
+            SceneId = content?.SceneId ?? default;
+            inventory = content == null ? new(StringComparer.Ordinal) : new(content.Inventory, StringComparer.Ordinal);
+            flags = content == null ? new(StringComparer.Ordinal) : new(content.Flags, StringComparer.Ordinal);
+            objects = content == null ? new(StringComparer.OrdinalIgnoreCase) : new(content.Objects, StringComparer.OrdinalIgnoreCase);
         }
 
         public StateMutation Give(string id, int quantity) => ChangeInventory(id, quantity, true);
@@ -208,8 +212,13 @@ namespace DA2.AdventureFramework
         }
 
         public SessionDraft BeginDraft(SessionOperation operation) =>
-            !notifying && Gate.Owns(operation) && published != operation
+            !notifying && Gate.Owns(operation) && published != operation && !operation.RestoresSnapshot
                 ? new SessionDraft(Catalog, operation, snapshot) : null;
+
+        internal SessionDraft BeginRestore(SessionOperation operation, SessionSnapshot restored) =>
+            !notifying && Gate.Owns(operation) && published != operation && operation.RestoresSnapshot &&
+                restored != null && restored.BelongsTo(Catalog) && Catalog.ContainsScene(restored.SceneId)
+                ? new SessionDraft(Catalog, operation, snapshot, restored) : null;
 
         // The coordinator finishes the gate only after binding the committed snapshot.
         public bool TryPublish(SessionDraft draft, bool clearSelection = false) =>
@@ -228,9 +237,11 @@ namespace DA2.AdventureFramework
             published = draft.Operation;
             if (advanceSceneEpoch)
                 Gate.AdvanceSceneEpoch(draft.Operation);
-            if (clearSelection || draft.Operation.StartsNewGame || snapshot.Quantity(selection.CurrentItemId) == 0)
+            if (clearSelection || draft.Operation.ResetsPresentation || snapshot.Quantity(selection.CurrentItemId) == 0)
                 selection = default;
-            if (!ReferenceEquals(previous, snapshot) || previousSelection != selection.CurrentItemId)
+            if (draft.Operation.ResetsPresentation)
+                IsInteractionModal = false;
+            if (advanceSceneEpoch || !ReferenceEquals(previous, snapshot) || previousSelection != selection.CurrentItemId)
                 Notify();
             return true;
         }
