@@ -93,11 +93,14 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
+        internal static string FormatHierarchySegment(Transform item) =>
+            $"{item.name.Replace("%", "%25").Replace("/", "%2F")}[{item.GetSiblingIndex()}]";
+
         internal static string Locate(string path, Transform item)
         {
             var segments = new Stack<string>();
             for (Transform current = item; current; current = current.parent)
-                segments.Push($"{current.name}[{current.GetSiblingIndex()}]");
+                segments.Push(FormatHierarchySegment(current));
             return $"{path} :: {string.Join("/", segments)}";
         }
     }

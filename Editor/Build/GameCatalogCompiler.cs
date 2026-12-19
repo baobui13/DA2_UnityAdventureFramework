@@ -67,7 +67,23 @@ namespace DA2.AdventureFramework.Editor
                     throw new InvalidOperationException($"Unity could not save the Game Catalog at {path}.");
 
                 if (bound != catalog)
-                    BindBootstrap(game.BootstrapScene, catalog);
+                {
+                    string bootstrapPath = AssetDatabase.GetAssetPath(game.BootstrapScene);
+                    try
+                    {
+                        BindBootstrap(bootstrapPath, catalog);
+                    }
+                    catch (Exception error)
+                    {
+                        report.Error("BOOTSTRAP_CATALOG_WRITE_FAILED", "Scene", null, bootstrapPath, error.Message,
+                            "Check the Bootstrap reference and save the scene, then generate the Game Catalog again.");
+                        return report;
+                    }
+
+                    report = Verify(game, null, out _);
+                    if (report.HasErrors)
+                        return report;
+                }
 
                 report.Add(new AdventureDiagnostic("CATALOG_GENERATED", AdventureSeverity.Info,
                     $"Game Catalog {catalog.Fingerprint}", game.GameId, "Catalog", null, path));
@@ -290,17 +306,23 @@ namespace DA2.AdventureFramework.Editor
             return string.Equals(EditorJsonUtility.ToJson(snapshot), EditorJsonUtility.ToJson(current), StringComparison.Ordinal);
         }
 
-        private static void BindBootstrap(SceneAsset asset, GameCatalog catalog)
+        private static void BindBootstrap(string path, GameCatalog catalog)
         {
-            string path = AssetDatabase.GetAssetPath(asset);
             var scene = SceneManager.GetSceneByPath(path);
             bool opened = !SceneCatalog.IsLoadedScene(scene);
+            bool preserveUnsavedChanges = false;
             Scene active = SceneManager.GetActiveScene();
             var selection = Selection.objects;
             try
             {
                 if (opened)
                     scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+                if (scene.isDirty)
+                {
+                    preserveUnsavedChanges = true;
+                    throw new InvalidOperationException("Bootstrap has unsaved changes. Save the scene before assigning the catalog.");
+                }
+
                 var bootstrap = GameValidator.ActiveBootstraps(scene).Single();
                 using var serialized = new SerializedObject(bootstrap);
                 var reference = serialized.FindProperty("catalog");
@@ -310,23 +332,38 @@ namespace DA2.AdventureFramework.Editor
                 try
                 {
                     if (!EditorSceneManager.SaveScene(scene))
-                        throw new InvalidOperationException($"Could not save the Bootstrap reference in {path}.");
+                        throw new InvalidOperationException("Unity could not save the Bootstrap scene.");
                 }
                 catch
                 {
-                    serialized.Update();
-                    reference.objectReferenceValue = previous;
-                    serialized.ApplyModifiedPropertiesWithoutUndo();
+                    preserveUnsavedChanges = scene.IsValid() && scene.isDirty;
+                    if (bootstrap && bootstrap.Catalog == catalog)
+                    {
+                        serialized.Update();
+                        reference.objectReferenceValue = previous;
+                        serialized.ApplyModifiedPropertiesWithoutUndo();
+                    }
                     throw;
                 }
+
+                preserveUnsavedChanges = scene.isDirty;
+                if (preserveUnsavedChanges || !bootstrap || bootstrap.Catalog != catalog)
+                    throw new InvalidOperationException("The Bootstrap reference changed during save or the scene still has unsaved changes.");
             }
             finally
             {
-                if (active.IsValid() && active.isLoaded)
-                    SceneManager.SetActiveScene(active);
-                if (opened && SceneCatalog.IsLoadedScene(scene))
-                    EditorSceneManager.CloseScene(scene, true);
-                Selection.objects = selection;
+                try
+                {
+                    if (active.IsValid() && active.isLoaded && SceneManager.GetActiveScene() != active)
+                        SceneManager.SetActiveScene(active);
+                    if (opened && !preserveUnsavedChanges && SceneCatalog.IsLoadedScene(scene) &&
+                        !EditorSceneManager.CloseScene(scene, true))
+                        throw new InvalidOperationException("Unity could not close the Bootstrap scene after generation.");
+                }
+                finally
+                {
+                    Selection.objects = selection;
+                }
             }
         }
     }

@@ -74,7 +74,7 @@ namespace DA2.AdventureFramework.Editor
             foreach (string segment in path.Split('/'))
             {
                 var candidates = target ? target.Cast<Transform>() : roots;
-                target = candidates.FirstOrDefault(item => $"{item.name}[{item.GetSiblingIndex()}]" == segment);
+                target = candidates.FirstOrDefault(item => ObjectIdentityValidator.FormatHierarchySegment(item) == segment);
                 if (!target)
                     break;
             }

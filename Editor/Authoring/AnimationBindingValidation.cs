@@ -18,7 +18,7 @@ namespace DA2.AdventureFramework.Editor
             if (!binding.OwnsAnimator || !binding.Animator.enabled)
                 Error("ANIMATION_ANIMATOR_INVALID", "Assign an enabled Animator owned by this Object.");
 
-            var states = ReadStates(binding, out var controller);
+            var states = ReadStates(binding, out var controller, out var overrides);
             if (!controller || !controller.layers.Any(layer => layer.name == binding.Layer))
                 Error("ANIMATION_LAYER_INVALID", $"Select a controller layer matching '{binding.Layer}'.");
             if (!float.IsFinite(binding.TimeoutSeconds) || binding.TimeoutSeconds <= 0)
@@ -31,7 +31,8 @@ namespace DA2.AdventureFramework.Editor
                     return;
                 if (motion is BlendTree tree)
                     foreach (var child in tree.children)
-                        CheckEvents(child.motion);
+                        CheckEvents(child.motion is AnimationClip childClip
+                            ? ResolveClip(childClip, overrides) : child.motion);
                 else if (motion is AnimationClip clip && AnimationUtility.GetAnimationEvents(clip).Length > 0)
                     report("ANIMATION_EVENTS_IGNORED", AdventureSeverity.Warning,
                         $"Animation Events on '{clip.name}' are suppressed while Adventure controls this Animator. Use a rule action for gameplay effects.");
@@ -67,16 +68,21 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
-        internal static Dictionary<string, Motion> ReadStates(AnimationBinding binding, out AnimatorController controller)
+        internal static Dictionary<string, Motion> ReadStates(AnimationBinding binding, out AnimatorController controller) =>
+            ReadStates(binding, out controller, out _);
+
+        private static Dictionary<string, Motion> ReadStates(AnimationBinding binding, out AnimatorController controller,
+            out IReadOnlyList<AnimatorOverrideController> overrides)
         {
-            var overrides = new List<AnimatorOverrideController>();
+            var overrideControllers = new List<AnimatorOverrideController>();
             RuntimeAnimatorController runtime = binding.Animator ? binding.Animator.runtimeAnimatorController : null;
             while (runtime is AnimatorOverrideController overrideController)
             {
-                overrides.Add(overrideController);
+                overrideControllers.Add(overrideController);
                 runtime = overrideController.runtimeAnimatorController;
             }
 
+            overrides = overrideControllers;
             controller = runtime as AnimatorController;
             var states = new Dictionary<string, Motion>(StringComparer.Ordinal);
             if (!controller)
@@ -95,9 +101,8 @@ namespace DA2.AdventureFramework.Editor
                 foreach (var child in current.states)
                 {
                     var motion = source.GetStateEffectiveMotion(child.state, index);
-                    for (int i = overrides.Count - 1; i >= 0; i--)
-                        if (motion is AnimationClip clip && overrides[i][clip] is AnimationClip replacement && replacement)
-                            motion = replacement;
+                    if (motion is AnimationClip clip)
+                        motion = ResolveClip(clip, overrideControllers);
                     string path = prefix + child.state.name;
                     if (!states.TryAdd(path, motion))
                         states[path] = null; // Unity resolves full paths, so ambiguous mappings are invalid.
@@ -108,6 +113,15 @@ namespace DA2.AdventureFramework.Editor
 
             Scan(machine, layer.name + ".");
             return states;
+        }
+
+        private static AnimationClip ResolveClip(AnimationClip clip, IReadOnlyList<AnimatorOverrideController> overrides)
+        {
+            for (int index = overrides.Count - 1; index >= 0; index--)
+                if (overrides[index][clip] is AnimationClip replacement && replacement)
+                    clip = replacement;
+
+            return clip;
         }
     }
 }

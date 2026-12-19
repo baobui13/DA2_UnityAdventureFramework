@@ -103,7 +103,10 @@ namespace DA2.AdventureFramework.Editor
                 results.Add(new HelpBox(
                     $"[{diagnostic.Code}] {diagnostic.Message}\n{diagnostic.SourceLocator}\n{diagnostic.FixAction}".TrimEnd(), type));
                 if (ValidationReport.CanLocate(diagnostic))
-                    results.Add(new Button(() => ValidationReport.OpenFix(diagnostic)) { text = "Open Fix" });
+                    results.Add(new Button(() => ValidationReport.OpenFix(diagnostic))
+                    {
+                        text = diagnostic.Severity == AdventureSeverity.Info ? "Locate" : "Open Fix"
+                    });
             }
         }
     }

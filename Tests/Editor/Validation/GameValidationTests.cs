@@ -673,6 +673,115 @@ namespace DA2.AdventureFramework.Editor.Tests
             }
         }
 
+        [Test]
+        public void OpenFixSelectsTheObjectWhenTheHierarchyNameContainsSeparators()
+        {
+            var garden = EditorSceneManager.OpenScene(paths[2], OpenSceneMode.Additive);
+            var gameplay = garden.GetRootGameObjects().Single(root => root.name == "Gameplay");
+            gameplay.name = "Garden/Gameplay %2F";
+            gameplay.SetActive(true);
+
+            var issue = GameValidator.Validate(game).Diagnostics.Single(item => item.Code == "SCENE_ROOT_ACTIVE");
+            Assert.That(ValidationReport.CanLocate(issue), Is.True);
+            Assert.That(ValidationReport.OpenFix(issue), Is.True);
+            Assert.That(Selection.activeGameObject, Is.SameAs(gameplay));
+        }
+
+        [Test]
+        public void AnimationEventDiagnosticReadsTheReplacementClipInsideABlendTree()
+        {
+            var kitchen = EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            var animator = kitchen.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<Animator>(true)).Single();
+            var controller = (AnimatorController)animator.runtimeAnimatorController;
+            var state = controller.layers[0].stateMachine.states.Single(child => child.state.name == "OpenDoor").state;
+            var original = (AnimationClip)state.motion;
+            var tree = new BlendTree { name = "DoorBlend", blendParameter = "OpenAmount" };
+            controller.AddParameter("OpenAmount", AnimatorControllerParameterType.Float);
+            AssetDatabase.AddObjectToAsset(tree, controller);
+            tree.AddChild(original);
+            state.motion = tree;
+
+            var replacement = new AnimationClip { name = "OverrideDoor" };
+            AssetDatabase.CreateAsset(replacement, folder + "/OverrideDoor.anim");
+            var overrides = new AnimatorOverrideController(controller);
+            AssetDatabase.CreateAsset(overrides, folder + "/Overrides.overrideController");
+            overrides[original] = replacement;
+            animator.runtimeAnimatorController = overrides;
+
+            var events = new[] { new AnimationEvent { functionName = "ChangeGameState" } };
+            AnimationUtility.SetAnimationEvents(original, events);
+            Assert.That(GameValidator.Validate(game).Diagnostics.Select(item => item.Code),
+                Does.Not.Contain("ANIMATION_EVENTS_IGNORED"));
+
+            AnimationUtility.SetAnimationEvents(replacement, events);
+            var issue = GameValidator.Validate(game).Diagnostics.Single(item => item.Code == "ANIMATION_EVENTS_IGNORED");
+            Assert.That(issue.Message, Does.Contain(replacement.name));
+        }
+
+        [Test]
+        public void GenerateReportsFailureWhenSceneSavingClearsTheBootstrapReference()
+        {
+            Scene active = SceneManager.GetActiveScene();
+            var selection = Selection.activeObject;
+            void ClearCatalog(Scene scene, string path)
+            {
+                if (path != paths[0])
+                    return;
+
+                using var data = new SerializedObject(GameValidator.ActiveBootstraps(scene).Single());
+                data.FindProperty("catalog").objectReferenceValue = null;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            EditorSceneManager.sceneSaving += ClearCatalog;
+            try
+            {
+                var report = GameCatalogCompiler.Generate(game);
+                Assert.That(report.HasErrors, Is.True);
+                var issue = report.Diagnostics.Single(item => item.Code == "BOOTSTRAP_CATALOG_WRITE_FAILED");
+                Assert.That(issue.SourceLocator, Is.EqualTo(paths[0]));
+            }
+            finally
+            {
+                EditorSceneManager.sceneSaving -= ClearCatalog;
+            }
+
+            Assert.That(SceneManager.GetSceneByPath(paths[0]).isLoaded, Is.False);
+            Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(active));
+            Assert.That(Selection.activeObject, Is.EqualTo(selection));
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code, Is.EqualTo("CATALOG_MISSING"));
+            AssertValid(GameCatalogCompiler.Generate(game));
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+        }
+
+        [Test]
+        public void GenerateReportsStaleCatalogWhenSceneSavingChangesABootstrapInput()
+        {
+            void ChangeGameplayLayers(Scene scene, string path)
+            {
+                if (path != paths[0])
+                    return;
+
+                using var data = new SerializedObject(GameValidator.ActiveBootstraps(scene).Single());
+                data.FindProperty("gameplayLayers").intValue ^= 1;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            EditorSceneManager.sceneSaving += ChangeGameplayLayers;
+            try
+            {
+                var report = GameCatalogCompiler.Generate(game);
+                Assert.That(report.Diagnostics.Single().Code, Is.EqualTo("CATALOG_STALE"));
+            }
+            finally
+            {
+                EditorSceneManager.sceneSaving -= ChangeGameplayLayers;
+            }
+
+            AssertValid(GameCatalogCompiler.Generate(game));
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+        }
+
         private static void AssertValid(ValidationReport report) =>
             Assert.That(report.HasErrors, Is.False, string.Join("\n", report.Diagnostics.Select(item => $"{item.Code} {item.Message}")));
     }
