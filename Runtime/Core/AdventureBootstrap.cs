@@ -32,8 +32,27 @@ namespace DA2.AdventureFramework
         public AdventureAudio Audio { get; private set; }
         public AdventureSessionState State { get; private set; }
         public SceneCoordinator Scenes { get; private set; }
+        internal AdventureSaveSession Saves { get; private set; }
         public event Action<InteractionResult> InteractionResolved;
         public event Action<RuleAction, long> CueEmitted;
+        public event Action<SaveResult> LoadFinished;
+
+        public SaveResult TrySave(int slotId, bool allowOverwrite = false) =>
+            Saves?.TrySave(slotId, allowOverwrite) ?? SaveUnavailable(slotId);
+
+        public SaveResult TryLoad(int slotId, bool useBackup = false) =>
+            Saves?.TryLoad(slotId, useBackup) ?? SaveUnavailable(slotId);
+
+        private static SaveResult SaveUnavailable(int slotId) => SaveStorage.IsSlotId(slotId)
+            ? AdventureSaveSession.Result(SaveStatus.StorageUnavailable, slotId, "SAVE_NOT_CONFIGURED")
+            : AdventureSaveSession.InvalidSlot(slotId);
+
+        private void PublishLoadFinished(SaveResult result)
+        {
+            foreach (Action<SaveResult> observer in LoadFinished?.GetInvocationList() ?? Array.Empty<Delegate>())
+                try { observer(result); }
+                catch (Exception error) { Debug.LogException(error, this); }
+        }
 
         public void ConfigureInteractions(StateCatalog catalog, UIDocument inventoryDocument = null)
         {
@@ -65,9 +84,11 @@ namespace DA2.AdventureFramework
                 throw new InvalidOperationException("Configure scenes once after configuring interactions.");
 
             Scenes = new SceneCoordinator(this, entry, locations, layers, previewLoader);
+            if (catalog)
+                Saves = new AdventureSaveSession(State, Scenes, new SaveStorage(catalog, State.Catalog), PublishLoadFinished);
             if (inventoryDocument)
             {
-                recoveryHud = new SceneRecoveryHud(inventoryDocument, Scenes);
+                recoveryHud = new SceneRecoveryHud(inventoryDocument, this, Scenes);
                 audioHud?.BringToFront();
             }
             return Scenes;
@@ -136,6 +157,7 @@ namespace DA2.AdventureFramework
         {
             router?.Dispatch();
             presentation?.Tick(Time.unscaledDeltaTime);
+            recoveryHud?.Tick();
         }
 
         // A successful handoff requires the active destination. The caller may retry after binding it.
@@ -274,6 +296,8 @@ namespace DA2.AdventureFramework
             recoveryHud = null;
             Scenes?.Dispose();
             Scenes = null;
+            Saves = null;
+            LoadFinished = null;
             inventoryDocument = null;
             audioHud?.Dispose();
             audioHud = null;

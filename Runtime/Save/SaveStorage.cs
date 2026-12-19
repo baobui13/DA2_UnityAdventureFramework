@@ -11,19 +11,39 @@ namespace DA2.AdventureFramework
         BeforeTempFlush, AfterTempFlush, BeforeBackup, AfterBackup, BeforePromote, AfterPromote
     }
 
-    internal readonly struct SaveResult
+    internal sealed class SlotConfirmation
+    {
+        private readonly string path;
+        private readonly string primary;
+        private readonly string backup;
+
+        internal SlotConfirmation(string path, string primary, string backup)
+        {
+            this.path = path;
+            this.primary = primary;
+            this.backup = backup;
+        }
+
+        internal bool Matches(SlotConfirmation current) =>
+            path == current.path && primary == current.primary && backup == current.backup;
+    }
+
+    public readonly struct SaveResult
     {
         public SaveStatus Status { get; }
         public SaveSlot Slot { get; }
-        public SessionSnapshot Snapshot { get; }
+        internal SessionSnapshot Snapshot { get; }
+        internal SlotConfirmation Confirmation { get; }
         public string Diagnostic { get; }
 
-        public SaveResult(SaveStatus status, SaveSlot slot, string diagnostic = null, SessionSnapshot snapshot = null)
+        internal SaveResult(SaveStatus status, SaveSlot slot, string diagnostic = null, SessionSnapshot snapshot = null,
+            SlotConfirmation confirmation = null)
         {
             Status = status;
             Slot = slot;
             Diagnostic = diagnostic;
             Snapshot = snapshot;
+            Confirmation = confirmation;
         }
     }
 
@@ -43,26 +63,36 @@ namespace DA2.AdventureFramework
             this.fault = fault;
         }
 
-        public SaveResult Load(int slotId, bool useBackup = false) => WithSlot(slotId, slot =>
+        public SaveResult Load(int slotId, bool useBackup = false, SlotConfirmation expected = null) => WithSlot(slotId, slot =>
         {
-            var primary = Read(slot, slot.Path, out _);
+            var primary = Read(slot, slot.Path, out var primaryBytes);
+            if (useBackup && primary.Status == SaveStatus.Loaded)
+                return new SaveResult(SaveStatus.SlotChanged, primary.Slot, "SAVE_PRIMARY_AVAILABLE");
             if (!CanLoadBackup(primary.Status))
                 return primary;
 
-            var backup = Read(slot, BackupPath(slot.Path), out _);
+            var backup = Read(slot, BackupPath(slot.Path), out var backupBytes);
+            if (expected == null && (backup.Status != SaveStatus.Loaded || useBackup))
+                return backup.Status == SaveStatus.Loaded ? WithStatus(backup, SaveStatus.LoadedBackup) : primary;
+            var current = Stamp(slot, primary, primaryBytes, backup, backupBytes);
+            if (expected != null && !expected.Matches(current))
+                return new SaveResult(SaveStatus.SlotChanged, backup.Slot, "SAVE_SLOT_CHANGED");
             if (backup.Status != SaveStatus.Loaded)
                 return primary;
             return useBackup ? WithStatus(backup, SaveStatus.LoadedBackup)
-                : new SaveResult(SaveStatus.RecoveryRequired, backup.Slot, "SAVE_BACKUP_AVAILABLE");
+                : new SaveResult(SaveStatus.RecoveryRequired, backup.Slot, "SAVE_BACKUP_AVAILABLE", confirmation: current);
         });
 
-        public SaveResult Save(int slotId, SessionSnapshot snapshot, DateTimeOffset savedAtUtc) =>
-            WithSlot(slotId, slot => Write(slot, snapshot, savedAtUtc));
+        public SaveResult Save(int slotId, SessionSnapshot snapshot, DateTimeOffset savedAtUtc, bool allowOverwrite = true,
+            SlotConfirmation expected = null) =>
+            WithSlot(slotId, slot => Write(slot, snapshot, savedAtUtc, allowOverwrite, expected));
+
+        internal static bool IsSlotId(int slotId) => slotId is >= 1 and <= 3;
 
         private SaveResult WithSlot(int slotId, Func<SaveSlot, SaveResult> operation)
         {
             var slot = new SaveSlot(slotId, null, null);
-            if (slotId is < 1 or > 3)
+            if (!IsSlotId(slotId))
                 return new SaveResult(SaveStatus.InvalidSlot, slot, "SAVE_INVALID_SLOT");
             if (string.IsNullOrWhiteSpace(persistentRoot) || !Path.IsPathRooted(persistentRoot) || !preflight.GameId.IsValid)
                 return new SaveResult(SaveStatus.StorageUnavailable, slot, "SAVE_INVALID_ROOT");
@@ -84,11 +114,27 @@ namespace DA2.AdventureFramework
             }
         }
 
-        private SaveResult Write(SaveSlot slot, SessionSnapshot snapshot, DateTimeOffset savedAtUtc)
+        private SaveResult Write(SaveSlot slot, SessionSnapshot snapshot, DateTimeOffset savedAtUtc, bool allowOverwrite,
+            SlotConfirmation expected)
         {
             var primary = Read(slot, slot.Path, out byte[] previousBytes);
             if (primary.Status is SaveStatus.WrongGame or SaveStatus.UnsupportedVersion)
                 return primary;
+            if (!allowOverwrite || expected != null)
+            {
+                var backup = Read(slot, BackupPath(slot.Path), out var backupBytes);
+                if (expected != null)
+                {
+                    if (!expected.Matches(Stamp(slot, primary, previousBytes, backup, backupBytes)))
+                        return new SaveResult(SaveStatus.SlotChanged, primary.Slot, "SAVE_SLOT_CHANGED");
+                }
+                else if (primary.Status != SaveStatus.SlotEmpty || backup.Status != SaveStatus.SlotEmpty)
+                {
+                    var occupied = primary.Status != SaveStatus.SlotEmpty ? primary.Slot : backup.Slot;
+                    return new SaveResult(SaveStatus.OverwriteRequired, occupied, "SAVE_CONFIRM_OVERWRITE",
+                        confirmation: Stamp(slot, primary, previousBytes, backup, backupBytes));
+                }
+            }
             if (preflight.Write(snapshot, savedAtUtc, out byte[] bytes, out string diagnostic) != SaveStatus.Saved)
                 return new SaveResult(SaveStatus.WriteFailed, slot, diagnostic);
 
@@ -191,6 +237,22 @@ namespace DA2.AdventureFramework
         }
 
         private static string BackupPath(string primary) => Path.ChangeExtension(primary, ".bak");
+
+        private static SlotConfirmation Stamp(SaveSlot slot, SaveResult primary, byte[] primaryBytes,
+            SaveResult backup, byte[] backupBytes) =>
+            new(slot.Path, FileStamp(slot.Path, primary, primaryBytes), FileStamp(BackupPath(slot.Path), backup, backupBytes));
+
+        private static string FileStamp(string path, SaveResult result, byte[] bytes)
+        {
+            if (result.Status == SaveStatus.SlotEmpty)
+                return null;
+            if (bytes != null)
+                return Convert.ToBase64String(Digest(bytes));
+
+            // The reader declines to read oversized files. Track their file metadata without reading them.
+            var file = new FileInfo(path);
+            return $"{file.Length}/{file.LastWriteTimeUtc.Ticks}/{file.CreationTimeUtc.Ticks}";
+        }
 
         private static bool CanLoadBackup(SaveStatus primary) => primary is SaveStatus.SlotEmpty or SaveStatus.Corrupt;
 

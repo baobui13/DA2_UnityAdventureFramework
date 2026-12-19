@@ -36,7 +36,7 @@ namespace DA2.AdventureFramework
                 new(snapshot.Flags, StringComparer.Ordinal), new(snapshot.Objects, StringComparer.OrdinalIgnoreCase));
     }
 
-    internal readonly struct SaveMetadata
+    public readonly struct SaveMetadata
     {
         public int SchemaVersion { get; }
         public GameId GameId { get; }
@@ -54,7 +54,7 @@ namespace DA2.AdventureFramework
         }
     }
 
-    internal readonly struct SaveSlot
+    public readonly struct SaveSlot
     {
         public int SlotId { get; }
         public SaveMetadata? Metadata { get; }
@@ -68,9 +68,10 @@ namespace DA2.AdventureFramework
         }
     }
 
-    internal enum SaveStatus
+    public enum SaveStatus
     {
-        Saved, Loaded, LoadedBackup, SlotEmpty, Corrupt, WrongGame, UnsupportedVersion,
-        MissingContent, StorageUnavailable, RecoveryRequired, Busy, InvalidSlot, WriteFailed
+        StorageUnavailable, Saved, Loaded, LoadedBackup, SlotEmpty, Corrupt, WrongGame, UnsupportedVersion,
+        MissingContent, RecoveryRequired, Busy, InvalidSlot, WriteFailed,
+        Accepted, SceneLoadFailed, OverwriteRequired, SlotChanged
     }
 }

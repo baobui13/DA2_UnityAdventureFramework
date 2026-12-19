@@ -71,18 +71,29 @@ namespace DA2.AdventureFramework
         // The save layer resolves and validates content before submitting a snapshot for handoff.
         internal bool TryRestoreSnapshot(SessionSnapshot snapshot)
         {
+            if (!gate.TryBeginRestore(out var operation))
+                return false;
+
+            if (TryRestoreSnapshot(snapshot, operation, null))
+                return true;
+
+            gate.TryRollback(operation);
+            return false;
+        }
+
+        internal bool TryRestoreSnapshot(SessionSnapshot snapshot, SessionOperation operation, Action<bool, string> completed)
+        {
             if (disposed || running || snapshot == null || !snapshot.BelongsTo(bootstrap.State.Catalog) ||
-                !paths.ContainsKey(snapshot.SceneId) || !gate.TryBeginRestore(out var operation))
+                !paths.ContainsKey(snapshot.SceneId) || !gate.Owns(operation))
                 return false;
 
             var draft = bootstrap.State.BeginRestore(operation, snapshot);
             if (draft == null)
             {
-                gate.TryRollback(operation);
                 return false;
             }
 
-            Start(Transition(draft, null));
+            Start(Transition(draft, null, completed));
             return true;
         }
 
@@ -108,13 +119,13 @@ namespace DA2.AdventureFramework
             routine = bootstrap.StartCoroutine(work);
         }
 
-        private IEnumerator Transition(SessionDraft draft, InteractionResult plan)
+        private IEnumerator Transition(SessionDraft draft, InteractionResult plan, Action<bool, string> completed = null)
         {
             yield return null;
             var operation = draft.Operation;
             if (!gate.Owns(operation))
             {
-                Finish();
+                Finish(completed, false);
                 yield break;
             }
 
@@ -252,7 +263,7 @@ namespace DA2.AdventureFramework
                     Fault(operation, LastError);
             }
 
-            Finish();
+            Finish(completed, committed && gate.Read().Status == SessionStatus.Ready);
         }
 
         private IEnumerator RecoverMenu(SessionOperation operation)
@@ -342,11 +353,24 @@ namespace DA2.AdventureFramework
             gate.TryFault(operation);
         }
 
-        private void Finish()
+        internal string SceneLabel(SceneId id) =>
+            paths.TryGetValue(id, out var path) ? System.IO.Path.GetFileNameWithoutExtension(path) : id.ToString();
+
+        private void Finish(Action<bool, string> completed = null, bool committed = false)
         {
             routine = null;
             running = false;
-            Finished?.Invoke(gate.Read());
+            var view = gate.Read();
+            if (completed != null)
+                Notify(() => completed(committed, LastError));
+            foreach (Action<SessionView> observer in Finished?.GetInvocationList() ?? Array.Empty<Delegate>())
+                Notify(() => observer(view));
+        }
+
+        private void Notify(Action callback)
+        {
+            try { callback(); }
+            catch (Exception error) { Debug.LogException(error, bootstrap); }
         }
 
         internal void Dispose()
