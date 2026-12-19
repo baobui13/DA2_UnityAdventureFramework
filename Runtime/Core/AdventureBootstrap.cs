@@ -23,11 +23,13 @@ namespace DA2.AdventureFramework
         private InputAction escape;
         private PointerRouter router;
         private InventoryHud hud;
+        private AudioVolumeHud audioHud;
         private UIDocument inventoryDocument;
         private SceneRecoveryHud recoveryHud;
         private InteractionRunner runner;
         private SceneObjectRegistry interactionRegistry;
         private readonly AnimationPresentation animationPresentation = new();
+        public AdventureAudio Audio { get; private set; }
         public AdventureSessionState State { get; private set; }
         public SceneCoordinator Scenes { get; private set; }
         public event Action<InteractionResult> InteractionResolved;
@@ -44,10 +46,22 @@ namespace DA2.AdventureFramework
             State.Changed += BindPresentation;
             if (inventoryDocument)
                 hud = new InventoryHud(inventoryDocument, State);
-            runner = new InteractionRunner(State, (cue, epoch) =>
+            if (this.catalog && this.catalog.Audio)
+            {
+                Audio = new AdventureAudio(transform, this.catalog.GameId, this.catalog.Audio);
+                if (inventoryDocument)
+                    audioHud = new AudioVolumeHud(inventoryDocument.rootVisualElement, Audio);
+            }
+            runner = new InteractionRunner(State, (cue, epoch, targetId) =>
             {
                 if (cue.Kind == ActionKind.PlayAnimation)
                     animationPresentation.Emit(cue.Args.Operand, cue.Args.Text, epoch, State.Snapshot);
+                if (cue.Kind == ActionKind.PlayAudio && Audio != null)
+                {
+                    Transform target = interactionRegistry != null && interactionRegistry.TryGet(targetId, out var identity)
+                        ? identity.transform : null;
+                    Audio.Emit(cue.Args.Operand, epoch, cue.Args.GlobalAfterTransition, target);
+                }
                 if (cue.Kind == ActionKind.ShowFeedback)
                     hud?.ShowFeedback(cue.Args.Text);
                 CueEmitted?.Invoke(cue, epoch);
@@ -63,7 +77,10 @@ namespace DA2.AdventureFramework
 
             Scenes = new SceneCoordinator(this, entry, locations, layers, previewLoader);
             if (inventoryDocument)
+            {
                 recoveryHud = new SceneRecoveryHud(inventoryDocument, Scenes);
+                audioHud?.BringToFront();
+            }
             return Scenes;
         }
 
@@ -119,7 +136,11 @@ namespace DA2.AdventureFramework
         private void BindPresentation(SessionSnapshot snapshot, SessionSelection _)
         {
             if (interactionRegistry?.SceneId == snapshot.SceneId)
+            {
                 interactionRegistry.ApplyPresentation(snapshot);
+                if (interactionRegistry.IsActive)
+                    Audio?.Bind(snapshot.SceneId, Session.Read().SceneEpoch);
+            }
             // Epoch changes restore immediately. Within an interaction, cue dispatch takes precedence
             // over the stable pose for that target until the cue finishes.
             if (!animationPresentation.IsBoundTo(interactionRegistry, Session.Read().SceneEpoch))
@@ -143,6 +164,12 @@ namespace DA2.AdventureFramework
             router?.Dispatch();
             BindAnimation();
             animationPresentation.Tick();
+            if (Audio != null)
+            {
+                if (Session.Read().Status is SessionStatus.Menu or SessionStatus.Faulted)
+                    Audio.ClearScene();
+                Audio.Tick(Time.unscaledDeltaTime);
+            }
         }
 
         // A successful handoff requires the active destination. The caller may retry after binding it.
@@ -162,6 +189,9 @@ namespace DA2.AdventureFramework
 
         internal InteractionResult CompleteCoordinatedTransition(InteractionResult accepted) =>
             runner.CompleteTransition(accepted, prepared: true, holdGate: true);
+
+        internal void ResetAudioOneShots() =>
+            Audio?.Bind(State.Snapshot.SceneId, Session.Read().SceneEpoch, resetOneShots: true);
 
         internal void CancelCoordinatedTransition(InteractionResult accepted) =>
             runner.CompleteTransition(accepted, prepared: false, holdGate: true);
@@ -228,6 +258,7 @@ namespace DA2.AdventureFramework
         {
             if (focused)
                 return;
+            Audio?.SaveSettings();
             gestureMouse = null;
             router?.CancelInput();
         }
@@ -275,6 +306,10 @@ namespace DA2.AdventureFramework
             Scenes?.Dispose();
             Scenes = null;
             inventoryDocument = null;
+            audioHud?.Dispose();
+            audioHud = null;
+            Audio?.Dispose();
+            Audio = null;
             hud?.Dispose();
             hud = null;
             router = null;

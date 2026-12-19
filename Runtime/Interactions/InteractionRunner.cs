@@ -30,11 +30,12 @@ namespace DA2.AdventureFramework
         public string Diagnostic { get; }
         public SceneId Destination { get; }
         public SessionSnapshot Candidate => Draft?.Preview();
+        internal string TargetId { get; }
         internal SessionDraft Draft { get; }
         internal IReadOnlyList<RuleAction> Cues { get; }
 
         internal InteractionResult(InteractionStatus status, string ruleId = null, string actionId = null,
-            string diagnostic = null, SessionDraft draft = null, IReadOnlyList<RuleAction> cues = null)
+            string diagnostic = null, SessionDraft draft = null, IReadOnlyList<RuleAction> cues = null, string targetId = null)
         {
             Status = status;
             RuleId = ruleId;
@@ -42,6 +43,7 @@ namespace DA2.AdventureFramework
             Diagnostic = diagnostic;
             Draft = draft;
             Cues = cues;
+            TargetId = targetId;
             Destination = draft?.SceneId ?? default;
         }
     }
@@ -49,10 +51,13 @@ namespace DA2.AdventureFramework
     public sealed class InteractionRunner
     {
         private readonly AdventureSessionState state;
-        private readonly Action<RuleAction, long> emit;
+        private readonly Action<RuleAction, long, string> emit;
         private InteractionResult pending;
 
         public InteractionRunner(AdventureSessionState state, Action<RuleAction, long> emit = null)
+            : this(state, emit == null ? null : (cue, epoch, _) => emit(cue, epoch)) { }
+
+        internal InteractionRunner(AdventureSessionState state, Action<RuleAction, long, string> emit)
         {
             this.state = state ?? throw new ArgumentNullException(nameof(state));
             this.emit = emit;
@@ -136,7 +141,7 @@ namespace DA2.AdventureFramework
             long epoch = gate.Read().SceneEpoch;
             if (emit != null && result.Cues != null)
                 foreach (var cue in result.Cues)
-                    try { emit(cue, epoch); }
+                    try { emit(cue, epoch, result.TargetId); }
                     catch (Exception error) { failures.Add($"{cue.ActionId}: {error.Message}"); }
 
             if (!holdGate)
@@ -264,7 +269,7 @@ namespace DA2.AdventureFramework
                         return Error(rule.RuleId, cue.ActionId, "Only global audio can accompany a scene transition.");
 
             return new InteractionResult(transition ? InteractionStatus.Accepted : InteractionStatus.Committed, rule.RuleId,
-                draft: draft, cues: cues.AsReadOnly());
+                draft: draft, cues: cues.AsReadOnly(), targetId: owner);
         }
 
         private static string ResolveTarget(string operand, string owner) => string.IsNullOrEmpty(operand) ? owner : operand;

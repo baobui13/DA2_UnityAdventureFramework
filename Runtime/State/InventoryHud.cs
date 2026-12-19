@@ -7,7 +7,7 @@ namespace DA2.AdventureFramework
 {
     internal sealed class InventoryHud : IDisposable
     {
-        private const string BlockingClass = "adventure-block-world";
+        internal const string BlockingClass = "adventure-block-world";
         private readonly UIDocument document;
         private readonly AdventureSessionState state;
         private readonly VisualElement root;

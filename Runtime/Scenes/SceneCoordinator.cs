@@ -197,6 +197,8 @@ namespace DA2.AdventureFramework
 
             if (committed)
             {
+                if (plan == null)
+                    bootstrap.ResetAudioOneShots();
                 if (source != null && source != target)
                     yield return Clean(source.Scene);
                 if (target.IsReady)
