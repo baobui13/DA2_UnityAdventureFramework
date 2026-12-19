@@ -8,7 +8,8 @@ namespace DA2.AdventureFramework.Editor
     {
         internal static void Validate(ObjectRuleSet set, string owner, SceneId source, string bindingLocator,
             StateCatalog catalog, HashSet<string> objectIds,
-            Dictionary<string, HashSet<string>> animationCues, ValidationReport report)
+            Dictionary<string, HashSet<string>> animationCues, IReadOnlyDictionary<string, AudioCue> audioCues,
+            ValidationReport report)
         {
             string path = AssetDatabase.GetAssetPath(set);
             if (!string.Equals(owner, set.OwnerObjectId, StringComparison.OrdinalIgnoreCase) || !objectIds.Contains(owner))
@@ -71,6 +72,10 @@ namespace DA2.AdventureFramework.Editor
                             (!animationCues.TryGetValue(Target(action.Args.Operand, owner), out var cues) ||
                                 !cues.Contains(action.Args.Text)))
                             InvalidOperand($"Animation cue '{action.Args.Text}' must be mapped on a target in the rule's scene.");
+                        else if (action.Kind == ActionKind.PlayAudio &&
+                            (!audioCues.TryGetValue(action.Args.Operand, out var audio) || audio.Category != AudioCategory.Sfx ||
+                                (audio.Spatial && action.Args.GlobalAfterTransition)))
+                            InvalidOperand($"Audio cue '{action.Args.Operand}' must be an SFX cue. Global audio cannot be spatial.");
                     }
                 }
             }

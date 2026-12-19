@@ -6,6 +6,9 @@ namespace DA2.AdventureFramework.Editor
     {
         [SerializeField] private StateDefinitionsAsset stateDefinitions;
 
+        [SerializeField] private AudioLibrary audio;
+
+        public AudioLibrary Audio => audio;
         public StateDefinitionsAsset StateDefinitions => stateDefinitions;
     }
 }

@@ -18,11 +18,12 @@ namespace DA2.AdventureFramework.Editor.Tests
 
         public static void CreateProjectAssets()
         {
-            var driver = TypeCache.GetTypesDerivedFrom<MonoBehaviour>().Single(type => type.Name == "KitchenGardenGame");
-            Create(ProjectFolder, driver);
+            var game = Create(ProjectFolder, includePlayerAssets: true);
+            var report = GameCatalogCompiler.Generate(game);
+            Assert.That(report.HasErrors, Is.False, string.Join("\n", report.Diagnostics.Select(item => item.Message)));
         }
 
-        internal static GameConfig Create(string folder, Type driver = null)
+        internal static GameConfig Create(string folder, bool includePlayerAssets = false)
         {
             var previous = SceneManager.GetActiveScene();
             bool replaceUntitled = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(previous.path) && !previous.isDirty;
@@ -68,10 +69,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             AddDoorAnimation(folder, door);
             var spare = CreateDoor(folder, gardenRoot, "SpareDoor", -2.5f, out _, prefab);
             var gate = CreateObject(gardenRoot, "ReturnGate", 2.5f, new Color(.52f, .69f, .86f), "Available");
-            string pickupId = pickup.InstanceId;
-            string doorId = door.InstanceId;
             string spareId = spare.InstanceId;
-            string gateId = gate.InstanceId;
 
             Rules(folder, pickup, new TriggerBinding(InteractionTrigger.Click, null,
                 Rule(new[] { IsState("Available") }, Action(ActionKind.GiveItem, new ActionArgs("brassKey")),
@@ -97,7 +95,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             var bootObject = new GameObject("Adventure Bootstrap", typeof(AdventureBootstrap));
             SceneManager.MoveGameObjectToScene(bootObject, boot);
             Assert.That(EditorSceneManager.SaveScene(boot, bootPath), Is.True);
-            if (driver != null)
+            if (includePlayerAssets)
             {
                 string themePath = folder + "/AdventureTheme.tss";
                 File.WriteAllText(themePath, "@import url(\"unity-theme://default\");\n");
@@ -106,16 +104,6 @@ namespace DA2.AdventureFramework.Editor.Tests
                 panel.themeStyleSheet = AssetDatabase.LoadAssetAtPath<ThemeStyleSheet>(themePath);
                 AssetDatabase.CreateAsset(panel, folder + "/Panel.asset");
                 bootObject.AddComponent<UIDocument>().panelSettings = panel;
-                var component = bootObject.AddComponent(driver);
-                using var data = new SerializedObject(component);
-                data.FindProperty("stateDefinitions").objectReferenceValue = state;
-                SetScene(data, "kitchen", kitchenId);
-                SetScene(data, "garden", gardenId);
-                data.FindProperty("pickupId").stringValue = pickupId;
-                data.FindProperty("doorId").stringValue = doorId;
-                data.FindProperty("spareDoorId").stringValue = spareId;
-                data.FindProperty("returnGateId").stringValue = gateId;
-                data.ApplyModifiedPropertiesWithoutUndo();
 
                 AssetDatabase.CreateFolder(folder, "Decoy");
                 var decoy = CreateScene(folder + "/Decoy/Garden.unity", SceneId.New(), "Decoy", Color.gray, out _);
@@ -131,6 +119,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             game.AssignInitialEntry(new SceneRegistration(kitchenId, AssetDatabase.AssetPathToGUID(kitchenPath), "Kitchen"));
             game.AddScene(new SceneRegistration(gardenId, AssetDatabase.AssetPathToGUID(gardenPath), "Garden"));
             game.AssignBootstrap(AssetDatabase.LoadAssetAtPath<SceneAsset>(bootPath));
+            KitchenGardenAudioFixture.AddAudio(game, folder, addMixer: includePlayerAssets);
             EditorUtility.SetDirty(game);
             AssetDatabase.SaveAssets();
             if (replaceUntitled)
@@ -336,9 +325,6 @@ namespace DA2.AdventureFramework.Editor.Tests
             public string ownerObjectId;
             public TriggerBinding[] triggerBindings;
         }
-
-        private static void SetScene(SerializedObject data, string property, SceneId value) =>
-            data.FindProperty(property + ".value").stringValue = value.ToString();
 
         private static void Edit(UnityEngine.Object value, string property, UnityEngine.Object reference)
         {

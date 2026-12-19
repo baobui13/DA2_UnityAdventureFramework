@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Linq;
 using System.IO;
 using NUnit.Framework;
@@ -8,6 +9,7 @@ using UnityEditor.Animations;
 using UnityEditor.SceneManagement;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.TestTools;
 using DA2.AdventureFramework.Editor.Tests.Spikes;
 
 namespace DA2.AdventureFramework.Editor.Tests
@@ -209,6 +211,87 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(ValidationReport.OpenFix(diagnostic), Is.True);
             Assert.That(Selection.activeGameObject.name, Is.EqualTo("Gameplay"));
             Assert.That(Selection.activeGameObject.scene.path, Is.EqualTo(paths[2]));
+        }
+
+        [Test]
+        public void AudioClipValidationDistinguishesOptionalAndRequiredAndRebuildsCatalog()
+        {
+            var audio = game.ContentConfig.Audio;
+            var report = GameCatalogCompiler.Generate(game);
+            Assert.That(report.HasErrors, Is.False);
+            var catalog = AssetDatabase.LoadAssetAtPath<GameCatalog>(folder + "/KitchenGarden.Catalog.asset");
+            Assert.That(catalog.Audio, Is.EqualTo(audio));
+            string previousFingerprint = catalog.Fingerprint;
+
+            using var data = new SerializedObject(audio);
+            var cue = data.FindProperty("cues").GetArrayElementAtIndex(1);
+            cue.FindPropertyRelative("clip").objectReferenceValue = null;
+            data.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssetIfDirty(audio);
+            var required = GameCatalogCompiler.Generate(game);
+            Assert.That(required.HasErrors, Is.True);
+            Assert.That(required.Diagnostics.Single(item => item.Code == "AUDIO_CLIP_MISSING").SubjectId,
+                Is.EqualTo("doorUnlocked"));
+
+            cue.FindPropertyRelative("optional").boolValue = true;
+            data.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssetIfDirty(audio);
+            var optional = GameCatalogCompiler.Generate(game);
+            Assert.That(optional.HasErrors, Is.False);
+            Assert.That(optional.Diagnostics.Single(item => item.Code == "AUDIO_CLIP_MISSING").Severity,
+                Is.EqualTo(AdventureSeverity.Warning));
+            Assert.That(catalog.Fingerprint, Is.Not.EqualTo(previousFingerprint));
+        }
+
+        [Test]
+        public void AudioValidationChecksProfilesAndRuleCueCategory()
+        {
+            var audio = game.ContentConfig.Audio;
+            using (var data = new SerializedObject(audio))
+            {
+                data.FindProperty("profiles").GetArrayElementAtIndex(0).FindPropertyRelative("music").stringValue = "gardenAmbience";
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            var door = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BackDoor.asset");
+            using (var data = new SerializedObject(door))
+            {
+                var actions = data.FindProperty("triggerBindings").GetArrayElementAtIndex(1).FindPropertyRelative("rules")
+                    .GetArrayElementAtIndex(0).FindPropertyRelative("actions");
+                actions.GetArrayElementAtIndex(actions.arraySize - 1).FindPropertyRelative("args.operand").stringValue = "gardenMusic";
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+
+            var report = GameValidator.Validate(game);
+            Assert.That(report.Diagnostics.Select(item => item.Code), Does.Contain("AUDIO_PROFILE_CUE"));
+            Assert.That(report.Diagnostics.Single(item => item.Code == "RULE_BAD_REFERENCE").SourceLocator,
+                Is.EqualTo(folder + "/BackDoor.asset"));
+        }
+
+        [UnityTest]
+        public IEnumerator AudioInspectorPreviewStopsOnSelectionChangeAndClose()
+        {
+            Selection.activeObject = game.ContentConfig.Audio;
+            yield return null;
+            var editor = (AudioLibraryInspector)UnityEditor.Editor.CreateEditor(game.ContentConfig.Audio);
+            var clip = game.ContentConfig.Audio.Cues[0].Clip;
+            var playing = typeof(AudioImporter).Assembly.GetType("UnityEditor.AudioUtil").GetMethod("IsPreviewClipPlaying");
+            try
+            {
+                editor.StartPreview(clip);
+                Assert.That(editor.OwnsPreview, Is.True);
+                // AudioUtil runs asynchronously. Selection changes must stop even a just-queued preview.
+                Selection.activeObject = game.ContentConfig;
+                yield return null;
+                Assert.That(editor.OwnsPreview, Is.False);
+                Assert.That((bool)playing.Invoke(null, null), Is.False);
+                editor.StartPreview(clip);
+            }
+            finally
+            {
+                UnityEngine.Object.DestroyImmediate(editor);
+            }
+            Assert.That((bool)playing.Invoke(null, null), Is.False);
         }
 
         [Test]

@@ -243,7 +243,7 @@ namespace DA2.AdventureFramework.Runtime.Tests
             long epoch = bootstrap.Session.Read().SceneEpoch;
 
             yield return Click(door);
-            Assert.That(interactions.Single().Status, Is.EqualTo(InteractionStatus.NoMatch));
+            Assert.That(interactions.Single().Status, Is.EqualTo(InteractionStatus.Committed));
             Assert.That(bootstrap.Session.Read().SceneEpoch, Is.EqualTo(epoch));
             yield return Click(pickup);
             yield return Click(pickup);
@@ -422,6 +422,162 @@ namespace DA2.AdventureFramework.Runtime.Tests
             yield return NewGame();
             Assert.That(bootstrap.State.Snapshot.Quantity("brassKey"), Is.Zero);
         }
+
+        [UnityTest]
+        public IEnumerator DoorAudioPlaysAfterCommitAndSettingsSurviveSceneAndSessionChanges()
+        {
+            var audio = bootstrap.Audio;
+            Assert.That(audio, Is.Not.Null);
+            float initialMaster = audio.GetVolume(AudioVolume.Master);
+            float initialAmbience = audio.GetVolume(AudioVolume.Ambience);
+            var played = new List<string>();
+            void Observe(RuleAction cue, long _)
+            {
+                if (cue.Kind == ActionKind.PlayAudio)
+                    played.Add(cue.Args.Operand);
+            }
+
+            bootstrap.CueEmitted += Observe;
+            try
+            {
+                yield return NewGame();
+                var door = FindObject("BackDoor");
+                yield return Click(door);
+                Assert.That(played, Is.EqualTo(new[] { "doorLocked" }));
+                var locked = AudioSources().Single(source => source.clip && source.clip.name == "DoorLocked");
+                Assert.That(locked.spatialBlend, Is.EqualTo(1));
+                Assert.That(locked.transform.position, Is.EqualTo(door.transform.position));
+
+                yield return PickUpAndUnlock();
+                Assert.That(played, Is.EqualTo(new[] { "doorLocked", "doorUnlocked" }));
+                Assert.That(State(door.InstanceId), Is.EqualTo("Unlocked"));
+                Assert.That(AudioSources().Count(source => source.clip && source.clip.name == "DoorUnlocked"), Is.EqualTo(1));
+
+                var root = bootstrap.GetComponent<UIDocument>().rootVisualElement;
+                var master = root.Q<Slider>("adventure-volume-Master");
+                var ambience = root.Q<Slider>("adventure-volume-Ambience");
+                Assert.That(master, Is.Not.Null);
+                Assert.That(ambience, Is.Not.Null);
+                master.value = 0;
+                ambience.value = .4f;
+                yield return null;
+                var activeSources = AudioSources().Where(source => source.clip).ToArray();
+                Assert.That(activeSources, Is.Not.Empty);
+                Assert.That(activeSources.All(source => source.volume == 0), Is.True);
+
+                long epoch = bootstrap.Session.Read().SceneEpoch;
+                string sourceDoorId = door.InstanceId;
+                yield return Click(door);
+                var duringLoad = bootstrap.TryInteract(new InteractionRequest(sourceDoorId, InteractionTrigger.Click, null, epoch));
+                Assert.That(duringLoad.Status, Is.EqualTo(InteractionStatus.Busy).Or.EqualTo(InteractionStatus.StaleTarget));
+                yield return AwaitScene(AdditiveSceneLoadingTests.GardenPath, epoch);
+                Assert.That(AudioSources().Any(source => source.clip && source.clip.name == "GardenMusic"), Is.True);
+                Assert.That(AudioSources().Any(source => source.clip && source.clip.name == "DoorUnlocked"), Is.False);
+                Assert.That(audio.GetVolume(AudioVolume.Master), Is.Zero);
+                Assert.That(played, Has.Count.EqualTo(2));
+
+                master.value = .5f;
+                yield return null;
+                var mixer = bootstrap.Catalog.Audio.Route(AudioCategory.Ambience).group.audioMixer;
+                Assert.That(mixer.GetFloat("AmbienceVolume", out float decibels), Is.True);
+                Assert.That(decibels, Is.EqualTo(20 * Mathf.Log10(.5f * .4f)).Within(.01f));
+
+                long gardenEpoch = bootstrap.Session.Read().SceneEpoch;
+                audio.Emit("doorUnlocked", gardenEpoch, global: true, target: null);
+                Assert.That(AudioSources().Any(source => source.clip && source.clip.name == "DoorUnlocked"), Is.True);
+                yield return NewGame();
+                Assert.That(AudioSources().Any(source => source.clip && source.clip.name == "DoorUnlocked"), Is.False);
+                Assert.That(audio.GetVolume(AudioVolume.Master), Is.EqualTo(.5f));
+                Assert.That(audio.GetVolume(AudioVolume.Ambience), Is.EqualTo(.4f));
+                Assert.That(State(FindObject("BackDoor").InstanceId), Is.EqualTo("Locked"));
+                Assert.That(played, Has.Count.EqualTo(2));
+            }
+            finally
+            {
+                bootstrap.CueEmitted -= Observe;
+                audio.SetVolume(AudioVolume.Master, initialMaster);
+                audio.SetVolume(AudioVolume.Ambience, initialAmbience);
+                audio.SaveSettings();
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator AudioControlsAreAboveTheMenuAndMixerReturnsToItsSnapshotOnShutdown()
+        {
+            var root = bootstrap.GetComponent<UIDocument>().rootVisualElement;
+            var menu = root.Q<VisualElement>("adventure-scene-menu");
+            var controls = root.Q<VisualElement>("adventure-audio");
+            Assert.That(menu, Is.Not.Null);
+            Assert.That(controls, Is.Not.Null);
+            Assert.That(controls.parent, Is.SameAs(menu.parent));
+            Assert.That(controls.parent.IndexOf(controls), Is.GreaterThan(menu.parent.IndexOf(menu)));
+
+            var audio = bootstrap.Audio;
+            var mixer = bootstrap.Catalog.Audio.Route(AudioCategory.Ambience).group.audioMixer;
+            float master = audio.GetVolume(AudioVolume.Master);
+            float ambience = audio.GetVolume(AudioVolume.Ambience);
+            try
+            {
+                audio.SetVolume(AudioVolume.Master, 1);
+                audio.SetVolume(AudioVolume.Ambience, .25f);
+                yield return null;
+                Assert.That(mixer.GetFloat("AmbienceVolume", out float level), Is.True);
+                Assert.That(level, Is.EqualTo(20 * Mathf.Log10(.25f)).Within(.01f));
+            }
+            finally
+            {
+                audio.SetVolume(AudioVolume.Master, master);
+                audio.SetVolume(AudioVolume.Ambience, ambience);
+                audio.SaveSettings();
+            }
+
+            bootstrap.enabled = false;
+            Assert.That(bootstrap.Audio, Is.Null);
+            // Allow the audio thread to publish the snapshot value after the override is cleared.
+            float deadline = Time.realtimeSinceStartup + 1;
+            while (mixer.GetFloat("AmbienceVolume", out float snapshotLevel) && Mathf.Abs(snapshotLevel) > .01f &&
+                Time.realtimeSinceStartup < deadline)
+                yield return null;
+            Assert.That(mixer.GetFloat("AmbienceVolume", out float restored), Is.True);
+            Assert.That(restored, Is.EqualTo(0).Within(.01f));
+        }
+
+        [UnityTest]
+        public IEnumerator MissingMixerParameterFallsBackToSourceGain()
+        {
+            var original = bootstrap.Catalog.Audio;
+            var library = UnityEngine.Object.Instantiate(original);
+            var route = original.Route(AudioCategory.Ambience);
+            route.volumeParameter = "MissingAmbienceVolume";
+            typeof(AudioLibrary).GetField("ambienceMixer",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic).SetValue(library, route);
+            var game = GameId.New();
+            var audio = new AdventureAudio(bootstrap.transform, game, library);
+            try
+            {
+                yield return null;
+                var profile = library.Profiles.Single(item => !string.IsNullOrEmpty(item.Ambience));
+                audio.Bind(profile.SceneId, 1);
+                audio.SetVolume(AudioVolume.Ambience, .5f);
+                LogAssert.Expect(LogType.Warning,
+                    "[AUDIO_MIXER_PARAMETER] Ambience: 'MissingAmbienceVolume' is unavailable. Using source gain.");
+                audio.Tick(AdventureAudio.FadeSeconds);
+                var source = AudioSources().Single(item => item.clip && item.clip.name == "GardenAmbience");
+                Assert.That(source.volume, Is.EqualTo(.3f * .7f * .5f).Within(.001f));
+                audio.SetVolume(AudioVolume.Ambience, .25f);
+                audio.Tick(0);
+                Assert.That(source.volume, Is.EqualTo(.3f * .7f * .25f).Within(.001f));
+            }
+            finally
+            {
+                audio.Dispose();
+                PlayerPrefs.DeleteKey($"da2.audio.{game}.Ambience");
+                PlayerPrefs.Save();
+                UnityEngine.Object.Destroy(library);
+            }
+        }
+
+        private AudioSource[] AudioSources() => bootstrap.GetComponentsInChildren<AudioSource>();
 
         private IEnumerator NewGame()
         {

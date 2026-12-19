@@ -163,16 +163,17 @@ namespace DA2.AdventureFramework.Editor
             try
             {
                 var state = game.ContentConfig.StateDefinitions;
+                var audio = game.ContentConfig.Audio;
                 var migrations = game.MigrationRefs.OrderBy(item => item.FromVersion).ThenBy(item => item.ToVersion)
                     .ThenBy(item => AssetKey(item.Migration), StringComparer.Ordinal).ToArray();
-                foreach (var source in new Object[] { game, game.ContentConfig, state }.Concat(rules)
+                foreach (var source in new Object[] { game, game.ContentConfig, state, audio }.Concat(rules)
                     .Concat(migrations.Select(item => item.Migration)).Where(item => item))
                 {
                     if (EditorUtility.IsDirty(source))
                         report.Error("SOURCE_ASSET_DIRTY", "Game", null, AssetDatabase.GetAssetPath(source),
                             "Save this source asset before continuing.");
                 }
-                foreach (var source in new Object[] { state }.Concat(rules).Where(item => item))
+                foreach (var source in new Object[] { state, audio }.Concat(rules).Where(item => item))
                     CheckRuntimeReferences(source, report);
                 if (report.HasErrors)
                     return report;
@@ -215,13 +216,15 @@ namespace DA2.AdventureFramework.Editor
                 writer.Write(rules.Length);
                 foreach (var rule in rules)
                     WriteSource(writer, rule);
+                if (audio)
+                    WriteSource(writer, audio);
 
                 using var hash = SHA256.Create();
                 string fingerprint = BitConverter.ToString(hash.ComputeHash(buffer.ToArray())).Replace("-", "").ToLowerInvariant();
                 var definitions = new GameCatalog.RuntimeDefinitions(state,
                     objects.Select(item => new GameCatalog.ObjectStateRecord(item)).ToArray(), rules);
                 snapshot = ScriptableObject.CreateInstance<GameCatalog>();
-                snapshot.SetSnapshot(game.GameId, game.ContentVersion, fingerprint, game.EntrySceneId, scenes, definitions);
+                snapshot.SetSnapshot(game.GameId, game.ContentVersion, fingerprint, game.EntrySceneId, scenes, definitions, audio);
                 bound = bootstrapCatalog;
             }
             catch (Exception error)
@@ -262,6 +265,9 @@ namespace DA2.AdventureFramework.Editor
                     continue;
 
                 var reference = property.objectReferenceValue;
+                // Audio validation already reports missing clips with the cue's required/optional severity.
+                if (!reference && asset is AudioLibrary && property.propertyPath.EndsWith(".clip", StringComparison.Ordinal))
+                    continue;
                 bool invalid = reference
                     ? !EditorUtility.IsPersistent(reference) || !IsRuntimeAssetPath(AssetDatabase.GetAssetPath(reference))
                     : property.objectReferenceInstanceIDValue != 0;
