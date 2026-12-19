@@ -101,7 +101,7 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
-        private static string Locate(string path, Transform item)
+        internal static string Locate(string path, Transform item)
         {
             var segments = new Stack<string>();
             for (Transform current = item; current; current = current.parent)

@@ -1,0 +1,213 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.Build.Profile;
+using UnityEditor.SceneManagement;
+using UnityEngine;
+using UnityEngine.SceneManagement;
+
+namespace DA2.AdventureFramework.Editor
+{
+    internal static class GameValidator
+    {
+        internal static ValidationReport ValidateBuild(GameConfig game, BuildProfile profile)
+        {
+            var entries = profile ? profile.GetScenesForBuild() : EditorBuildSettings.globalScenes;
+            return Validate(game, entries.Where(scene => scene.enabled).Select(scene => scene.path).ToArray());
+        }
+
+        // A null scene list means Editor preview. A supplied list is the effective list for this build.
+        internal static ValidationReport Validate(GameConfig game, IReadOnlyList<string> buildScenes = null)
+        {
+            var report = new ValidationReport(game ? game.GameId : default);
+            if (!game)
+            {
+                report.Error("GAME_CONFIG_MISSING", "Game", null, null, "Select a Game Config.");
+                return report;
+            }
+
+            string gamePath = AssetDatabase.GetAssetPath(game);
+            string bootstrap = AssetDatabase.GetAssetPath(game.BootstrapScene);
+            if (!game.GameId.IsValid || game.ContentVersion <= 0)
+                report.Error("GAME_CONFIG_INVALID", "Game", game.GameId.ToString(), gamePath,
+                    "The Game Config needs a valid ID and positive content version.");
+
+            if (string.IsNullOrEmpty(bootstrap))
+                report.Error("BOOTSTRAP_MISSING", "Game", null, gamePath, "Assign the Bootstrap scene.");
+            else
+            {
+                if (buildScenes != null && SceneManager.GetSceneByPath(bootstrap).isDirty)
+                    report.Error("SCENE_DIRTY", "Scene", null, bootstrap, "Save the Bootstrap scene before building.");
+                Inspect(bootstrap, report, scene =>
+                {
+                    if (scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureBootstrap>(true))
+                        .Count(component => component.enabled && component.gameObject.activeInHierarchy) != 1)
+                        report.Error("BOOTSTRAP_INVALID", "Scene", null, bootstrap,
+                            "The Bootstrap scene needs exactly one active Adventure Bootstrap.");
+                });
+            }
+
+            if (buildScenes != null && (buildScenes.Count == 0 || !SamePath(bootstrap, buildScenes[0])))
+                report.Error("BOOTSTRAP_BUILD_ORDER", "Game", null, gamePath, "Place Bootstrap first in the effective scene list.");
+
+            var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var scenes = new HashSet<SceneId>();
+            var objectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var objects = new Dictionary<string, ObjectStateDefinition>(StringComparer.OrdinalIgnoreCase);
+            var rules = new List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)>();
+            foreach (var entry in game.Scenes)
+            {
+                if (entry == null)
+                {
+                    report.Error("SCENE_REGISTRATION_INVALID", "Scene", null, gamePath, "Remove the empty scene registration.");
+                    continue;
+                }
+
+                string path = AssetDatabase.GUIDToAssetPath(entry.UnityGuid);
+                string id = entry.SceneId.ToString();
+                if (!entry.SceneId.IsValid || !scenes.Add(entry.SceneId))
+                    report.Error("SCENE_ID_INVALID", "Scene", id, gamePath, "Each registered scene needs a unique valid Scene ID.");
+                if (!AssetDatabase.LoadAssetAtPath<SceneAsset>(path))
+                {
+                    report.Error("SCENE_DESTINATION_MISSING", "Scene", id, gamePath, "Relink the missing registered scene.");
+                    continue;
+                }
+                if (!paths.Add(path) || SamePath(path, bootstrap))
+                {
+                    report.Error("SCENE_REGISTRATION_INVALID", "Scene", id, gamePath, "Register each gameplay scene once.");
+                    continue;
+                }
+
+                var loaded = SceneManager.GetSceneByPath(path);
+                if (buildScenes != null)
+                {
+                    if (!buildScenes.Contains(path, StringComparer.OrdinalIgnoreCase))
+                        report.Error("SCENE_PROFILE_EXCLUDED", "Scene", id, path, "Enable this scene in the effective build scene list.");
+                    if (loaded.IsValid() && loaded.isDirty)
+                        report.Error("SCENE_DIRTY", "Scene", id, path, "Save the scene before building.");
+                }
+
+                Inspect(path, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules));
+            }
+
+            if (!game.EntrySceneId.IsValid || !scenes.Contains(game.EntrySceneId))
+                report.Error("ENTRY_SCENE_INVALID", "Game", game.EntrySceneId.ToString(), gamePath,
+                    "Assign the entry to a registered gameplay scene.");
+
+            foreach (var diagnostic in ObjectIdentityValidator.Validate(game, useSavedScenes: buildScenes != null))
+                report.Add(diagnostic);
+
+            StateCatalog catalog;
+            var config = game.ContentConfig;
+            var definitions = config ? config.StateDefinitions : null;
+            if (!config)
+                report.Error("CONTENT_CONFIG_MISSING", "Game", null, gamePath, "Assign the Content Config.");
+            string contentPath = definitions ? AssetDatabase.GetAssetPath(definitions) :
+                config ? AssetDatabase.GetAssetPath(config) : gamePath;
+
+            try
+            {
+                catalog = definitions ? definitions.CreateCatalog(objects.Values, scenes) :
+                    new StateCatalog(Array.Empty<ItemDefinition>(), Array.Empty<StateDefinition>(), objects.Values, scenes);
+            }
+            catch (ArgumentException error)
+            {
+                report.Error("STATE_CATALOG_INVALID", "State", null, contentPath, error.Message);
+                return report;
+            }
+
+            foreach (var rule in rules)
+                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, report);
+            return report;
+        }
+
+        private static void ScanGameplay(Scene scene, SceneId id, ValidationReport report,
+            HashSet<string> objectIds,
+            Dictionary<string, ObjectStateDefinition> objects,
+            List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)> rules)
+        {
+            var entries = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureSceneEntry>(true)).ToArray();
+            if (entries.Length != 1 || entries[0].SceneId != id)
+            {
+                report.Error("SCENE_ENTRY_INVALID", "Scene", id.ToString(), scene.path,
+                    "Use one Adventure Scene Entry with the registered Scene ID.");
+                return;
+            }
+
+            var entry = entries[0];
+            var root = entry.GameplayRoot;
+            if (root && root.activeSelf)
+                report.Error("SCENE_ROOT_ACTIVE", "Scene", id.ToString(), ObjectIdentityValidator.Locate(scene.path, root.transform),
+                    "Save the gameplay root inactive for additive staging.");
+
+            if (!SceneObjectRegistry.TryCreate(entry, out _, out var error))
+            {
+                if (error.Code is not ("OBJECT_ID_DUPLICATE" or "OBJECT_ID_INVALID"))
+                    report.Error(error.Code, error.SubjectKind, error.SubjectId, scene.path, error.Message);
+                if (!root || root.scene != scene)
+                    return;
+            }
+            else if (!root.activeSelf)
+            {
+                try { AdventureSceneContent.GetStagedCamera(entry); }
+                catch (InvalidOperationException exception)
+                {
+                    report.Error("SCENE_STAGING_INVALID", "Scene", id.ToString(),
+                        ObjectIdentityValidator.Locate(scene.path, root.transform), exception.Message);
+                }
+            }
+
+            var visuals = root.GetComponentsInChildren<ObjectStateBinding>(true);
+            foreach (var identity in root.GetComponentsInChildren<AdventureObjectIdentity>(true))
+            {
+                string locator = ObjectIdentityValidator.Locate(scene.path, identity.transform);
+                if (!ObjectAuthoring.IsValidId(identity.InstanceId))
+                    continue;
+                objectIds.Add(identity.InstanceId);
+                var visual = visuals.FirstOrDefault(binding => string.Equals(binding.TargetId, identity.InstanceId,
+                    StringComparison.OrdinalIgnoreCase));
+                if (!visual && !identity.AuthoredDefaults.State.IsValid)
+                    continue;
+                try
+                {
+                    var definition = ObjectStateDefinition.FromBinding(identity, visual);
+                    objects.TryAdd(identity.InstanceId, definition);
+                }
+                catch (ArgumentException exception)
+                {
+                    report.Error("OBJECT_STATE_INVALID", "Object", identity.InstanceId, locator, exception.Message);
+                }
+            }
+
+            foreach (var binding in root.GetComponentsInChildren<ObjectBinding>(true))
+            {
+                if (binding.RuleSet)
+                    rules.Add((binding.RuleSet, binding.TargetId, id, ObjectIdentityValidator.Locate(scene.path, binding.transform)));
+            }
+        }
+
+        private static void Inspect(string path, ValidationReport report, Action<Scene> inspect)
+        {
+            Scene preview = default;
+            try
+            {
+                var scene = SceneManager.GetSceneByPath(path);
+                if (!SceneCatalog.IsLoadedScene(scene))
+                    scene = preview = EditorSceneManager.OpenPreviewScene(path);
+                inspect(scene);
+            }
+            catch (Exception error)
+            {
+                report.Error("SCENE_SCAN_FAILED", "Scene", null, path, error.Message);
+            }
+            finally
+            {
+                if (preview.IsValid())
+                    EditorSceneManager.ClosePreviewScene(preview);
+            }
+        }
+
+        private static bool SamePath(string first, string second) => string.Equals(first, second, StringComparison.OrdinalIgnoreCase);
+    }
+}

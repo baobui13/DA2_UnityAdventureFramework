@@ -145,7 +145,7 @@ namespace DA2.AdventureFramework.Editor.Tests.Spikes
             return AssetDatabase.GUIDToAssetPath(created.Value);
         }
 
-        private static BuildProfile CreateLinuxProfile(string folder, string name)
+        internal static BuildProfile CreateLinuxProfile(string folder, string name)
         {
             // The 6.3 profile factory is internal. Only fixture creation depends on it.
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
