@@ -13,12 +13,23 @@ namespace DA2.AdventureFramework.Editor
     {
         internal static ValidationReport ValidateBuild(GameConfig game, BuildProfile profile)
         {
-            var entries = profile ? profile.GetScenesForBuild() : EditorBuildSettings.globalScenes;
-            return Validate(game, entries.Where(scene => scene.enabled).Select(scene => scene.path).ToArray());
+            return Validate(game, EffectiveScenes(profile));
         }
 
+        internal static string[] EffectiveScenes(BuildProfile profile) =>
+            (profile ? profile.GetScenesForBuild() : EditorBuildSettings.globalScenes)
+                .Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
+
+        internal static IEnumerable<AdventureBootstrap> ActiveBootstraps(Scene scene) =>
+            scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureBootstrap>(true))
+                .Where(component => component.enabled && component.gameObject.activeInHierarchy);
+
         // A null scene list means Editor preview. A supplied list is the effective list for this build.
-        internal static ValidationReport Validate(GameConfig game, IReadOnlyList<string> buildScenes = null)
+        internal static ValidationReport Validate(GameConfig game, IReadOnlyList<string> buildScenes = null,
+            Action<AdventureBootstrap> collectBootstrap = null,
+            Action<AdventureSceneEntry> collectScene = null,
+            Action<IEnumerable<ObjectStateDefinition>, IEnumerable<ObjectRuleSet>> collectDefinitions = null,
+            bool requireSavedScenes = false)
         {
             var report = new ValidationReport(game ? game.GameId : default);
             if (!game)
@@ -27,6 +38,7 @@ namespace DA2.AdventureFramework.Editor
                 return report;
             }
 
+            requireSavedScenes |= buildScenes != null;
             string gamePath = AssetDatabase.GetAssetPath(game);
             string bootstrap = AssetDatabase.GetAssetPath(game.BootstrapScene);
             if (!game.GameId.IsValid || game.ContentVersion <= 0)
@@ -37,19 +49,35 @@ namespace DA2.AdventureFramework.Editor
                 report.Error("BOOTSTRAP_MISSING", "Game", null, gamePath, "Assign the Bootstrap scene.");
             else
             {
-                if (buildScenes != null && SceneManager.GetSceneByPath(bootstrap).isDirty)
-                    report.Error("SCENE_DIRTY", "Scene", null, bootstrap, "Save the Bootstrap scene before building.");
+                if (requireSavedScenes && SceneManager.GetSceneByPath(bootstrap).isDirty)
+                    report.Error("SCENE_DIRTY", "Scene", null, bootstrap, "Save the Bootstrap scene before continuing.");
                 Inspect(bootstrap, report, scene =>
                 {
-                    if (scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureBootstrap>(true))
-                        .Count(component => component.enabled && component.gameObject.activeInHierarchy) != 1)
+                    var bootstraps = ActiveBootstraps(scene).ToArray();
+                    if (bootstraps.Length != 1)
                         report.Error("BOOTSTRAP_INVALID", "Scene", null, bootstrap,
                             "The Bootstrap scene needs exactly one active Adventure Bootstrap.");
+                    else
+                        collectBootstrap?.Invoke(bootstraps[0]);
                 });
             }
 
             if (buildScenes != null && (buildScenes.Count == 0 || !SamePath(bootstrap, buildScenes[0])))
                 report.Error("BOOTSTRAP_BUILD_ORDER", "Game", null, gamePath, "Place Bootstrap first in the effective scene list.");
+
+            var included = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (buildScenes != null)
+            {
+                foreach (string path in buildScenes)
+                {
+                    if (string.IsNullOrWhiteSpace(path) || !AssetDatabase.LoadAssetAtPath<SceneAsset>(path))
+                        report.Error("BUILD_SCENE_INVALID", "Scene", null, path ?? gamePath,
+                            "Use the full asset path of a saved scene in the effective scene list.");
+                    else if (!included.Add(path))
+                        report.Error("BUILD_SCENE_DUPLICATE", "Scene", null, path,
+                            "Include each scene only once in the effective scene list.");
+                }
+            }
 
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var scenes = new HashSet<SceneId>();
@@ -80,15 +108,19 @@ namespace DA2.AdventureFramework.Editor
                 }
 
                 var loaded = SceneManager.GetSceneByPath(path);
-                if (buildScenes != null)
-                {
-                    if (!buildScenes.Contains(path, StringComparer.OrdinalIgnoreCase))
-                        report.Error("SCENE_PROFILE_EXCLUDED", "Scene", id, path, "Enable this scene in the effective build scene list.");
-                    if (loaded.IsValid() && loaded.isDirty)
-                        report.Error("SCENE_DIRTY", "Scene", id, path, "Save the scene before building.");
-                }
+                if (buildScenes != null && !included.Contains(path))
+                    report.Error("SCENE_PROFILE_EXCLUDED", "Scene", id, path, "Enable this scene in the effective build scene list.");
 
-                Inspect(path, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules));
+                if (requireSavedScenes && loaded.IsValid() && loaded.isDirty)
+                    report.Error("SCENE_DIRTY", "Scene", id, path, "Save the scene before continuing.");
+
+                Inspect(path, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, collectScene));
+            }
+
+            foreach (string path in included)
+            {
+                if (!paths.Contains(path) && !SamePath(path, bootstrap) && SceneManager.GetSceneByPath(path).isDirty)
+                    report.Error("SCENE_DIRTY", "Scene", null, path, "Save the scene before building.");
             }
 
             if (!game.EntrySceneId.IsValid || !scenes.Contains(game.EntrySceneId))
@@ -119,13 +151,15 @@ namespace DA2.AdventureFramework.Editor
 
             foreach (var rule in rules)
                 RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, report);
+            if (!report.HasErrors)
+                collectDefinitions?.Invoke(objects.Values, rules.Select(rule => rule.Set));
             return report;
         }
 
         private static void ScanGameplay(Scene scene, SceneId id, ValidationReport report,
             HashSet<string> objectIds,
             Dictionary<string, ObjectStateDefinition> objects,
-            List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)> rules)
+            List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)> rules, Action<AdventureSceneEntry> collectScene)
         {
             var entries = scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<AdventureSceneEntry>(true)).ToArray();
             if (entries.Length != 1 || entries[0].SceneId != id)
@@ -158,6 +192,7 @@ namespace DA2.AdventureFramework.Editor
                 }
             }
 
+            collectScene?.Invoke(entry);
             var visuals = root.GetComponentsInChildren<ObjectStateBinding>(true);
             foreach (var identity in root.GetComponentsInChildren<AdventureObjectIdentity>(true))
             {

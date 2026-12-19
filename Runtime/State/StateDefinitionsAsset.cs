@@ -10,6 +10,9 @@ namespace DA2.AdventureFramework
         [SerializeField] private ItemDefinition[] items = Array.Empty<ItemDefinition>();
         [SerializeField] private StateDefinition[] flags = Array.Empty<StateDefinition>();
 
+        internal IReadOnlyList<ItemDefinition> Items => items;
+        internal IReadOnlyList<StateDefinition> Flags => flags;
+
         public StateCatalog CreateCatalog(IEnumerable<ObjectStateDefinition> objects, IEnumerable<SceneId> scenes) =>
             new(items, flags, objects, scenes);
     }

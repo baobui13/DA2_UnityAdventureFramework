@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
@@ -11,6 +12,11 @@ namespace DA2.AdventureFramework
     public sealed class AdventureBootstrap : MonoBehaviour
     {
         [SerializeField] private string gameplayPressBinding = "<Mouse>/leftButton";
+        [SerializeField] private GameCatalog catalog;
+        [SerializeField] private LayerMask gameplayLayers = ~0;
+        internal static Func<string, LoadSceneParameters, AsyncOperation> PreviewLoader { get; set; }
+        public GameCatalog Catalog => catalog;
+
         private InputAction input;
         private InputAction release;
         private Mouse gestureMouse;
@@ -152,13 +158,41 @@ namespace DA2.AdventureFramework
         {
             foreach (AdventureBootstrap bootstrap in FindObjectsByType<AdventureBootstrap>(FindObjectsSortMode.InstanceID))
                 if (bootstrap.isActiveAndEnabled)
+                {
                     bootstrap.Initialize();
+                    bootstrap.StartCatalog();
+                }
         }
 
         private void OnEnable()
         {
             if (Application.isPlaying)
                 Initialize();
+        }
+
+        private void Start() => StartCatalog();
+
+        private void StartCatalog()
+        {
+            if (Current != this || !catalog || State != null)
+                return;
+
+            if (catalog.ArtifactSchema != GameCatalog.CurrentSchema)
+            {
+                Debug.LogError("[CATALOG_SCHEMA] Regenerate the Game Catalog.", this);
+                return;
+            }
+
+            var document = GetComponent<UIDocument>();
+            if (document && document.rootVisualElement == null)
+                return;
+
+            ConfigureInteractions(catalog.CreateStateCatalog(), document);
+            var coordinator = ConfigureScenes(catalog.EntrySceneId,
+                catalog.Scenes.Select(scene => new KeyValuePair<SceneId, string>(scene.SceneId, scene.Path)),
+                gameplayLayers, PreviewLoader);
+            if (!document)
+                coordinator.TryNewGame();
         }
 
         private void LateUpdate() => router?.Dispatch();

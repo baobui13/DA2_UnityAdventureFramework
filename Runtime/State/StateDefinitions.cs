@@ -82,6 +82,7 @@ namespace DA2.AdventureFramework
         private readonly HashSet<ObjectStateKey> keys;
         public string ObjectId { get; }
         public ObjectStateKey DefaultState { get; }
+        internal IEnumerable<ObjectStateKey> Keys => keys;
 
         public ObjectStateDefinition(string objectId, ObjectStateKey defaultState, IEnumerable<ObjectStateKey> validKeys)
         {
