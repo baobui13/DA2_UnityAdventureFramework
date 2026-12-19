@@ -24,8 +24,8 @@ namespace DA2.AdventureFramework.Editor.Tests
         internal static GameConfig Create(string folder, Type driver = null)
         {
             var previous = SceneManager.GetActiveScene();
-            bool replaceEmpty = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(previous.path) &&
-                !previous.isDirty && previous.rootCount == 0;
+            bool replaceUntitled = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(previous.path) && !previous.isDirty;
+            var previousSetup = previous.rootCount == 0 ? NewSceneSetup.EmptyScene : NewSceneSetup.DefaultGameObjects;
             var gamePath = folder + "/KitchenGarden.asset";
             if (AssetDatabase.LoadMainAssetAtPath(gamePath))
                 throw new InvalidOperationException($"Fixture already exists at {gamePath}.");
@@ -60,7 +60,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             string kitchenPath = folder + "/Kitchen.unity";
             string gardenPath = folder + "/Garden.unity";
             var kitchen = CreateScene(kitchenPath, kitchenId, "Kitchen", new Color(.18f, .21f, .26f), out var kitchenRoot,
-                replaceEmpty ? NewSceneMode.Single : NewSceneMode.Additive);
+                replaceUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
             var garden = CreateScene(gardenPath, gardenId, "Garden", new Color(.13f, .30f, .24f), out var gardenRoot);
             var pickup = CreateObject(kitchenRoot, "BrassKey", -2.5f, new Color(.93f, .74f, .25f), "Available", "Collected", false);
             var door = CreateDoor(folder, kitchenRoot, "BackDoor", 2.5f, out var prefab);
@@ -130,8 +130,8 @@ namespace DA2.AdventureFramework.Editor.Tests
             game.AssignBootstrap(AssetDatabase.LoadAssetAtPath<SceneAsset>(bootPath));
             EditorUtility.SetDirty(game);
             AssetDatabase.SaveAssets();
-            if (replaceEmpty)
-                EditorSceneManager.NewScene(NewSceneSetup.EmptyScene, NewSceneMode.Single);
+            if (replaceUntitled)
+                EditorSceneManager.NewScene(previousSetup, NewSceneMode.Single);
             else
             {
                 SceneManager.SetActiveScene(previous);

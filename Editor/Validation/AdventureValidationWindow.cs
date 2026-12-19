@@ -44,12 +44,23 @@ namespace DA2.AdventureFramework.Editor
             results.style.flexGrow = 1;
             var preview = new Button(() => Show(results, GameValidator.Validate(game))) { text = "Validate Preview" };
             var build = new Button(() => Show(results, GameValidator.ValidateBuild(game, profile)));
+            var generate = new Button(() => Show(results, GameCatalogCompiler.Generate(game))) { text = "Generate Game Catalog" };
+            var play = new Button(() => Show(results, AdventurePreview.Start(game))) { text = "Preview" };
+            var player = new Button(() =>
+            {
+                string path = EditorUtility.SaveFilePanel("Build Adventure Player", "", game.DisplayName, "x86_64");
+                if (!string.IsNullOrEmpty(path))
+                    Show(results, AdventurePlayerBuild.Build(game, profile, path));
+            }) { text = "Build Adventure Player" };
 
             void RefreshControls()
             {
                 results.Clear();
                 preview.SetEnabled(game);
                 build.SetEnabled(game);
+                generate.SetEnabled(game);
+                play.SetEnabled(game);
+                player.SetEnabled(game);
                 build.text = profile ? "Validate Selected Profile" : "Validate Global Scene List";
             }
 
@@ -68,6 +79,9 @@ namespace DA2.AdventureFramework.Editor
             root.Add(profileField);
             root.Add(preview);
             root.Add(build);
+            root.Add(generate);
+            root.Add(play);
+            root.Add(player);
             root.Add(results);
             RefreshControls();
         }
@@ -88,7 +102,7 @@ namespace DA2.AdventureFramework.Editor
                 };
                 results.Add(new HelpBox(
                     $"[{diagnostic.Code}] {diagnostic.Message}\n{diagnostic.SourceLocator}\n{diagnostic.FixAction}".TrimEnd(), type));
-                if (!string.IsNullOrEmpty(diagnostic.SourceLocator))
+                if (diagnostic.Severity != AdventureSeverity.Info && !string.IsNullOrEmpty(diagnostic.SourceLocator))
                     results.Add(new Button(() => ValidationReport.OpenFix(diagnostic)) { text = "Open Fix" });
             }
         }

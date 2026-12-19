@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.Build.Profile;
@@ -175,6 +176,135 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(ValidationReport.OpenFix(diagnostic), Is.True);
             Assert.That(Selection.activeGameObject.name, Is.EqualTo("Duplicate Key"));
             Assert.That(Selection.activeGameObject.scene.path, Is.EqualTo(paths[1]));
+        }
+
+        [Test]
+        public void CatalogGenerationBindsBootstrapAndKeepsTheAssetIdentityAcrossRegeneration()
+        {
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code,
+                Is.EqualTo("CATALOG_MISSING"));
+            AssertValid(GameCatalogCompiler.Generate(game));
+
+            string catalogPath = folder + "/KitchenGarden.Catalog.asset";
+            string guid = AssetDatabase.AssetPathToGUID(catalogPath);
+            var catalog = AssetDatabase.LoadAssetAtPath<GameCatalog>(catalogPath);
+            Assert.That(catalog.GameId, Is.EqualTo(game.GameId));
+            Assert.That(catalog.ContentVersion, Is.EqualTo(game.ContentVersion));
+            Assert.That(catalog.ArtifactSchema, Is.EqualTo(1));
+            Assert.That(catalog.Scenes.Select(scene => scene.Path), Is.EquivalentTo(paths.Skip(1)));
+            Assert.That(catalog.Definitions.Items.Single().ItemId, Is.EqualTo("brassKey"));
+            Assert.That(catalog.Definitions.Flags.Single().FlagId, Is.EqualTo("heardHint"));
+            Assert.That(catalog.Definitions.ObjectStates, Has.Count.EqualTo(4));
+            Assert.That(catalog.Definitions.Rules, Has.Count.EqualTo(3));
+
+            // Verification must agree when authoring scenes are already open and the list order differs.
+            EditorSceneManager.OpenScene(paths[1], OpenSceneMode.Additive);
+            AssertValid(GameCatalogCompiler.Verify(game, new[] { paths[0], paths[2], paths[1] }, out string first));
+            AssertValid(GameCatalogCompiler.Generate(game));
+            Assert.That(catalog.Fingerprint, Is.EqualTo(first));
+
+            var state = game.ContentConfig.StateDefinitions;
+            using var data = new SerializedObject(state);
+            var item = data.FindProperty("items").GetArrayElementAtIndex(0);
+            item.FindPropertyRelative("displayName").stringValue = "New key label";
+            data.ApplyModifiedPropertiesWithoutUndo();
+            Assert.That(GameCatalogCompiler.Generate(game).Diagnostics.Single().Code, Is.EqualTo("SOURCE_ASSET_DIRTY"));
+            Assert.That(catalog.Fingerprint, Is.EqualTo(first));
+            AssetDatabase.SaveAssetIfDirty(state);
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code, Is.EqualTo("CATALOG_STALE"));
+            AssertValid(GameCatalogCompiler.Generate(game));
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out string second));
+            Assert.That(second, Is.Not.EqualTo(first));
+            Assert.That(AssetDatabase.AssetPathToGUID(catalogPath), Is.EqualTo(guid));
+        }
+
+        [Test]
+        public void RegeneratesTheBoundCatalogAfterAssetRenamesAndSavesAnIdenticalDirtySnapshot()
+        {
+            AssertValid(GameCatalogCompiler.Generate(game));
+            string original = folder + "/KitchenGarden.Catalog.asset";
+            string moved = folder + "/Moved.Catalog.asset";
+            string guid = AssetDatabase.AssetPathToGUID(original);
+            Assert.That(AssetDatabase.MoveAsset(original, moved), Is.Empty);
+            Assert.That(AssetDatabase.RenameAsset(AssetDatabase.GetAssetPath(game), "RenamedGame"), Is.Empty);
+
+            var catalog = AssetDatabase.LoadAssetAtPath<GameCatalog>(moved);
+            EditorUtility.SetDirty(catalog);
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code, Is.EqualTo("CATALOG_DIRTY"));
+            AssertValid(GameCatalogCompiler.Generate(game));
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+            Assert.That(AssetDatabase.AssetPathToGUID(moved), Is.EqualTo(guid));
+            Assert.That(AssetDatabase.LoadMainAssetAtPath(folder + "/RenamedGame.Catalog.asset"), Is.Null);
+        }
+
+        [Test]
+        public void RefusesToRebindBootstrapToAnotherGame()
+        {
+            AssertValid(GameCatalogCompiler.Generate(game));
+            var other = UnityEngine.Object.Instantiate(game);
+            other.Initialize("Another Game");
+            AssetDatabase.CreateAsset(other, folder + "/AnotherGame.asset");
+
+            var conflict = GameCatalogCompiler.Generate(other).Diagnostics.Single();
+            Assert.That(conflict.Code, Is.EqualTo("BOOTSTRAP_CATALOG_CONFLICT"));
+            Assert.That(conflict.SourceLocator, Is.EqualTo(paths[0]));
+            Assert.That(AssetDatabase.LoadMainAssetAtPath(folder + "/AnotherGame.Catalog.asset"), Is.Null);
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+        }
+
+        [Test]
+        public void PlayerWrapperRejectsTheExplicitAndProfileListsBeforeCallingUnityBuild()
+        {
+            AssertValid(GameCatalogCompiler.Generate(game));
+            string output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "Rejected.x86_64");
+            try
+            {
+                var explicitList = AdventurePlayerBuild.Build(game, new BuildPlayerOptions
+                {
+                    scenes = paths.Take(2).ToArray(),
+                    target = BuildTarget.StandaloneLinux64,
+                    locationPathName = output
+                });
+                Assert.That(explicitList.Diagnostics.Single().Code, Is.EqualTo("SCENE_PROFILE_EXCLUDED"));
+                Assert.That(explicitList.Diagnostics.Single().SourceLocator, Is.EqualTo(paths[2]));
+                Assert.That(File.Exists(output), Is.False);
+                Assert.That(File.ReadAllText(output + ".adventure-build.json"), Does.Contain("ValidationFailed"));
+
+                var profile = BuildContextSpikeTests.CreateLinuxProfile(folder, "DisabledGarden");
+                profile.overrideGlobalScenes = true;
+                profile.scenes = paths.Select(path => new EditorBuildSettingsScene(path, path != paths[2])).ToArray();
+                var selectedProfile = AdventurePlayerBuild.Build(game, profile, output);
+                Assert.That(selectedProfile.Diagnostics.Single().Code, Is.EqualTo("SCENE_PROFILE_EXCLUDED"));
+                Assert.That(selectedProfile.Diagnostics.Single().SourceLocator, Is.EqualTo(paths[2]));
+                Assert.That(File.Exists(output), Is.False);
+            }
+            finally
+            {
+                if (Directory.Exists(Path.GetDirectoryName(output)))
+                    Directory.Delete(Path.GetDirectoryName(output), true);
+            }
+        }
+
+        [Test]
+        public void PlayerWrapperRejectsAnUnsavedExtraSceneInTheEffectiveList()
+        {
+            AssertValid(GameCatalogCompiler.Generate(game));
+            string path = folder + "/Extra.unity";
+            Assert.That(AssetDatabase.CopyAsset(paths[2], path), Is.True);
+            var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            try
+            {
+                Assert.That(EditorSceneManager.MarkSceneDirty(scene), Is.True);
+                var report = GameCatalogCompiler.Verify(game, paths.Append(path).ToArray(), out _);
+                var error = report.Diagnostics.Single();
+                Assert.That(error.Code, Is.EqualTo("SCENE_DIRTY"));
+                Assert.That(error.SourceLocator, Is.EqualTo(path));
+                AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+            }
+            finally
+            {
+                EditorSceneManager.CloseScene(scene, true);
+            }
         }
 
         private static void AssertValid(ValidationReport report) =>
