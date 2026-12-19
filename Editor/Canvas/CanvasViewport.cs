@@ -739,6 +739,7 @@ namespace DA2.AdventureFramework.Editor
                 bool selected = visual.Edge.EdgeId == selectedEdge;
                 painter.strokeColor = selected ? new Color32(255, 213, 130, 255)
                     : visual.MissingFrom || visual.MissingTo ? new Color32(246, 150, 110, 255)
+                    : visual.Edge.Kind == CanvasEdgeKind.Gameplay ? new Color32(134, 213, 154, 255)
                     : new Color32(128, 186, 223, 255);
                 painter.lineWidth = selected ? 4f : 2f;
                 painter.BeginPath();

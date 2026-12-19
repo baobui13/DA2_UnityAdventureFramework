@@ -29,6 +29,9 @@ namespace DA2.AdventureFramework.Editor
         private string selectedEdgeId;
         private HashSet<string> proxyEdgeIds;
         private string linkSourceId;
+        private (GameplayPort Port, CanvasEdge Edge)[] gameplayLinks = Array.Empty<(GameplayPort, CanvasEdge)>();
+        private GameplayPort? activeRulePort;
+        private AdventureDiagnostic portDiagnostic;
         private ToolbarMenu hiddenMenu;
         private ToolbarSearchField search;
         private string viewKey;
@@ -78,6 +81,8 @@ namespace DA2.AdventureFramework.Editor
             selectedEdgeId = null;
             proxyEdgeIds = null;
             linkSourceId = null;
+            activeRulePort = null;
+            portDiagnostic = null;
             expandedScenes.Clear();
             sceneCommandDiagnostic = null;
             CreateGUI();
@@ -420,7 +425,12 @@ namespace DA2.AdventureFramework.Editor
             var proxies = workspace.ObjectLayouts.Where(child => closed.ContainsKey(child.SceneGuid))
                 .GroupBy(child => child.NodeId)
                 .ToDictionary(group => group.Key, group => closed[group.First().SceneGuid]);
-            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, workspace.PresentationEdges, proxies);
+            var knownObjects = objectCatalog.KnownNodes.Where(node => workspace.Find(node.SceneGuid) != null).ToArray();
+            foreach (var node in knownObjects)
+                if (!string.IsNullOrEmpty(node.NodeId) && closed.TryGetValue(node.SceneGuid, out string parent))
+                    proxies.TryAdd(node.NodeId, parent);
+            gameplayLinks = GameplayLinks.Project(knownObjects, workspace).ToArray();
+            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(), proxies);
             viewport.SetSelectedEdge(selectedEdgeId);
             hiddenMenu.menu.MenuItems().Clear();
             foreach (var guid in workspace.HiddenSceneGuids)
@@ -538,12 +548,14 @@ namespace DA2.AdventureFramework.Editor
             return null;
         }
 
+        private IEnumerable<CanvasEdge> CanvasLinks() => workspace.PresentationEdges.Concat(gameplayLinks.Select(link => link.Edge));
+
         private void DrawEdgesInspector()
         {
-            inspector.Add(new Label(proxyEdgeIds == null ? "Presentation edges" : "Collapsed group links"));
-            if (workspace.PresentationEdges.Count == 0)
+            inspector.Add(new Label(proxyEdgeIds == null ? "Canvas links" : "Collapsed group links"));
+            if (!CanvasLinks().Any())
                 inspector.Add(new Label("Right-click a node to start a presentation link."));
-            foreach (var edge in workspace.PresentationEdges.Where(edge =>
+            foreach (var edge in CanvasLinks().Where(edge =>
                 proxyEdgeIds == null || proxyEdgeIds.Contains(edge.EdgeId)))
             {
                 string from = DescribeEndpoint(edge.From.NodeId);
@@ -558,7 +570,10 @@ namespace DA2.AdventureFramework.Editor
                     inspector.Add(new HelpBox("A linked node is hidden, missing or unavailable.", HelpBoxMessageType.Warning));
                 var remove = new Button(() => Run(() =>
                 {
-                    workspace.RemovePresentationEdge(edge);
+                    if (edge.Kind == CanvasEdgeKind.Gameplay)
+                        GameplayLinks.Remove(gameplayLinks.First(link => link.Edge.EdgeId == edge.EdgeId).Port);
+                    else
+                        workspace.RemovePresentationEdge(edge);
                     selectedEdgeId = null;
                     RefreshObjects();
                 })) { text = "Remove Link" };
@@ -593,6 +608,8 @@ namespace DA2.AdventureFramework.Editor
 
         private void AddPresentationLinkActions(DropdownMenu menu, ICanvasNode item)
         {
+            if (activeRulePort.HasValue && item != null)
+                menu.AppendAction("Gameplay Link/Connect Here", _ => ConnectRulePort(activeRulePort.Value, item));
             if (item == null || string.IsNullOrEmpty(item.NodeId) || item.HasWarning || EditorApplication.isPlayingOrWillChangePlaymode)
                 return;
             menu.AppendAction("Presentation Link/Start Here", _ =>
@@ -662,6 +679,32 @@ namespace DA2.AdventureFramework.Editor
                 inspector.Add(register);
             }
 
+            if (node.Object && !node.HasWarning)
+            {
+                if (node.Rules)
+                {
+                    if (string.Equals(node.Rules.OwnerObjectId, node.LayoutId, StringComparison.OrdinalIgnoreCase))
+                        RuleInspector.Draw(inspector, node.Rules, RefreshObjects, DrawRulePort);
+                    else
+                        inspector.Add(new HelpBox("This ruleset belongs to a different Adventure Object.", HelpBoxMessageType.Error));
+                }
+                else
+                {
+                    var create = new Button(() => Run(() =>
+                    {
+                        string path = EditorUtility.SaveFilePanelInProject("Create Object Rules", node.Title + " Rules", "asset",
+                            "Choose where to store this object's rules.");
+                        if (string.IsNullOrEmpty(path))
+                            return;
+                        RuleAuthoring.Create(node.Object, path);
+                        objectCatalog.Invalidate(node.Target.scene);
+                        RefreshObjects();
+                    })) { text = "Create Object Rules…" };
+                    create.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+                    inspector.Add(create);
+                }
+            }
+
             var name = new TextField("Name") { value = node.Title };
             inspector.Add(name);
             var rename = new Button(() => Run(() =>
@@ -679,6 +722,65 @@ namespace DA2.AdventureFramework.Editor
             inspector.Add(delete);
             inspector.Add(new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), node.Object, workspace.Game)))
                 { text = "Manage Objects" });
+        }
+
+        private VisualElement DrawRulePort(GameplayPort port)
+        {
+            var row = new VisualElement { name = "rule-port-" + port.MemberId };
+            using var serialized = new SerializedObject(port.Set);
+            string value = port.Find(serialized.FindProperty("triggerBindings"))?.stringValue;
+            var edge = gameplayLinks.FirstOrDefault(link => link.Edge.EdgeId == port.EdgeId).Edge;
+            var label = new Label(edge != null ? DescribeEndpoint(edge.To.NodeId) :
+                (port.Destination == CanvasNodeKind.Object && string.IsNullOrEmpty(value) ? "This Object" : "Choose Scene"));
+            row.Add(label);
+            var handle = new Label($"Drag to {port.Destination}") { pickingMode = PickingMode.Position };
+            row.Add(handle);
+            handle.RegisterCallback<PointerDownEvent>(evt =>
+            {
+                if (evt.button == 0)
+                    handle.CapturePointer(evt.pointerId);
+            });
+            handle.RegisterCallback<PointerUpEvent>(evt =>
+            {
+                if (!handle.HasPointerCapture(evt.pointerId))
+                    return;
+                handle.ReleasePointer(evt.pointerId);
+                var hit = handle.panel.Pick(evt.position);
+                while (hit != null && hit.userData is not ICanvasNode)
+                    hit = hit.parent;
+                ConnectRulePort(port, hit?.userData as ICanvasNode);
+            });
+            row.Add(new Button(() =>
+            {
+                activeRulePort = port;
+                message.text = "Right-click a destination and choose Gameplay Link / Connect Here.";
+            }) { text = "Choose on Canvas" });
+            if (!string.IsNullOrEmpty(value))
+                row.Add(new Button(() =>
+                {
+                    GameplayLinks.Remove(port);
+                    RefreshObjects();
+                }) { text = "Clear Link" });
+            if (portDiagnostic != null && portDiagnostic.SubjectId == port.MemberId)
+                row.Add(new HelpBox(portDiagnostic.Message, HelpBoxMessageType.Error));
+            return row;
+        }
+
+        private void ConnectRulePort(GameplayPort port, ICanvasNode node)
+        {
+            var result = GameplayLinks.Connect(port, node, workspace.Game);
+            portDiagnostic = result.Diagnostic;
+            if (result.Status == CommandStatus.Success)
+            {
+                activeRulePort = null;
+                message.text = string.Empty;
+                RefreshObjects();
+                return;
+            }
+            message.text = portDiagnostic.Message;
+            var owner = objectGroups.Values.SelectMany(group => group).FirstOrDefault(source => source.Rules == port.Set);
+            if (owner != null)
+                SelectNode(owner.ViewKey);
         }
 
         private void RegisterObject(GameObject target, Scene scene)
@@ -1081,6 +1183,8 @@ namespace DA2.AdventureFramework.Editor
             AssetDatabase.SaveAssetIfDirty(workspace);
             if (workspace.Game)
                 AssetDatabase.SaveAssetIfDirty(workspace.Game);
+            foreach (var set in objectCatalog.KnownNodes.Select(node => node.Rules).Where(set => set).Distinct())
+                AssetDatabase.SaveAssetIfDirty(set);
             undoSavePending = false;
         }
 

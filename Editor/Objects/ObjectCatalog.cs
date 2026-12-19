@@ -9,6 +9,8 @@ namespace DA2.AdventureFramework.Editor
     // A closed scene retains its last observed projection until Unity can read it again.
     internal sealed class ObjectCatalog
     {
+        public IEnumerable<ObjectGraphNode> KnownNodes => observed.Values.SelectMany(group => group);
+
         private readonly Dictionary<string, IReadOnlyList<GameObject>> loaded = new();
         private readonly Dictionary<string, IReadOnlyList<ObjectGraphNode>> observed = new();
 

@@ -10,6 +10,7 @@ namespace DA2.AdventureFramework.Editor
     {
         public GameObject Target { get; }
         public AdventureObjectIdentity Object { get; }
+        public ObjectRuleSet Rules { get; }
         public string LayoutId { get; }
         public string ViewKey { get; }
         public string NodeId { get; }
@@ -25,12 +26,13 @@ namespace DA2.AdventureFramework.Editor
         public bool CanEditLayout => !string.IsNullOrEmpty(LayoutId);
         public Rect Layout { get; set; }
 
-        private ObjectGraphNode(GameObject item, AdventureObjectIdentity identity, string sceneGuid, string parentNodeId, bool invalidId, CanvasWorkspace workspace)
+        private ObjectGraphNode(GameObject item, AdventureObjectIdentity identity, string sceneGuid, string parentNodeId, bool invalidId, CanvasWorkspace workspace, ObjectRuleSet rules)
         {
             Target = item;
             Title = item.name;
             Tooltip = identity ? identity.InstanceId : "Scene GameObject";
             Object = identity;
+            Rules = rules;
             SceneGuid = sceneGuid;
             ParentNodeId = parentNodeId;
             ViewKey = item.GetInstanceID().ToString();
@@ -83,6 +85,7 @@ namespace DA2.AdventureFramework.Editor
             Tooltip = source.Tooltip;
             Subtitle = "Unloaded";
             Unloaded = true;
+            Rules = source.Rules;
             Layout = workspace.TryGetObjectLayout(SceneGuid, LayoutId, out Rect saved) ? saved : source.Layout;
         }
 
@@ -95,6 +98,11 @@ namespace DA2.AdventureFramework.Editor
             var counts = entries.Where(entry => entry.identity)
                 .GroupBy(entry => entry.identity.InstanceId ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
+            var rulesByTarget = objects.Count == 0 ? new Dictionary<string, ObjectRuleSet>(StringComparer.OrdinalIgnoreCase)
+                : objects[0].scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<ObjectBinding>(true))
+                    .Where(binding => !string.IsNullOrEmpty(binding.TargetId))
+                    .GroupBy(binding => binding.TargetId, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(group => group.Key, group => group.First().RuleSet, StringComparer.OrdinalIgnoreCase);
             var nodes = new List<ObjectGraphNode>(entries.Length);
             foreach (var entry in entries)
             {
@@ -103,13 +111,13 @@ namespace DA2.AdventureFramework.Editor
                 var prior = previous?.GetValueOrDefault(entry.item);
                 if (entry.identity && !invalid && !EditorApplication.isPlayingOrWillChangePlaymode)
                     workspace.ReconcileMovedObject(sceneGuid, entry.identity.InstanceId, prior);
-                var node = new ObjectGraphNode(entry.item, entry.identity, sceneGuid, parentNodeId, invalid, workspace);
+                var node = new ObjectGraphNode(entry.item, entry.identity, sceneGuid, parentNodeId, invalid, workspace, entry.identity && !invalid ? rulesByTarget.GetValueOrDefault(entry.identity.InstanceId) : null);
                 if (!EditorApplication.isPlayingOrWillChangePlaymode && prior != null && !entry.identity && !prior.Object && prior.SceneGuid == sceneGuid &&
                     prior.LayoutId?.StartsWith("session:", StringComparison.Ordinal) == true &&
                     node.LayoutId?.StartsWith("unity:", StringComparison.Ordinal) == true)
                 {
                     workspace.PromoteObjectLayout(prior, node.LayoutId, withUndo: false);
-                    node = new ObjectGraphNode(entry.item, null, sceneGuid, parentNodeId, false, workspace);
+                    node = new ObjectGraphNode(entry.item, null, sceneGuid, parentNodeId, false, workspace, null);
                 }
                 nodes.Add(node);
             }
