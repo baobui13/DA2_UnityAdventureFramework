@@ -38,3 +38,5 @@ output="$(mktemp -d)/KitchenGarden.x86_64"
 Both commands return a nonzero exit status on failure. Build writes `.adventure-build.json` beside the supplied output path. A C# custom builder can call `AdventurePlayerBuild.BuildFromOptions(gameConfigPath, options)` with the ordered asset paths in `options.scenes`, starting with Bootstrap, and a non-empty `options.locationPathName`.
 
 See the [Unity 6.3 package sample documentation](https://docs.unity3d.com/6000.3/Documentation/Manual/cus-samples.html) and [Build Profiles documentation](https://docs.unity3d.com/6000.3/Documentation/Manual/build-profiles.html).
+
+See the [clean-install check](KitchenGarden-Quickstart-Proof.md) for the verified Git revision, Linux player build, and save/load restart results.
