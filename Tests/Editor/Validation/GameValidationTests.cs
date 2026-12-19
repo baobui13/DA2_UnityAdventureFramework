@@ -402,6 +402,37 @@ namespace DA2.AdventureFramework.Editor.Tests
         }
 
         [Test]
+        public void CatalogShipsContentMigrationReferencesAndRejectsVersionGaps()
+        {
+            var migration = ScriptableObject.CreateInstance<ContentMigration>();
+            AssetDatabase.CreateAsset(migration, folder + "/Migration.asset");
+
+            using var config = new SerializedObject(game);
+            config.FindProperty("contentVersion").intValue = 3;
+            var references = config.FindProperty("migrationRefs");
+            references.arraySize = 1;
+            var reference = references.GetArrayElementAtIndex(0);
+            reference.FindPropertyRelative("fromVersion").intValue = 1;
+            reference.FindPropertyRelative("toVersion").intValue = 2;
+            reference.FindPropertyRelative("migration").objectReferenceValue = migration;
+            config.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssetIfDirty(game);
+            Assert.That(GameCatalogCompiler.Generate(game).Diagnostics.Any(item => item.Code == "CONTENT_MIGRATION_GAP"), Is.True);
+
+            reference.FindPropertyRelative("toVersion").intValue = 3;
+            config.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssetIfDirty(game);
+            AssertValid(GameCatalogCompiler.Generate(game));
+
+            var catalog = AssetDatabase.LoadAssetAtPath<GameCatalog>(folder + "/KitchenGarden.Catalog.asset");
+            using var compiled = new SerializedObject(catalog);
+            var shipped = compiled.FindProperty("migrations");
+            Assert.That(shipped.arraySize, Is.EqualTo(1));
+            Assert.That(shipped.GetArrayElementAtIndex(0).FindPropertyRelative("migration").objectReferenceValue,
+                Is.SameAs(migration));
+        }
+
+        [Test]
         public void RegeneratesTheBoundCatalogAfterAssetRenamesAndSavesAnIdenticalDirtySnapshot()
         {
             AssertValid(GameCatalogCompiler.Generate(game));
