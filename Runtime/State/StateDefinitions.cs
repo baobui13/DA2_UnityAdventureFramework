@@ -19,6 +19,14 @@ namespace DA2.AdventureFramework
         public StateValue(int value) : this() { type = StateValueType.Int32; intValue = value; }
         public StateValue(string value) : this() { type = StateValueType.String; stringValue = value ?? ""; }
 
+        internal object ToSaveValue() => type switch
+        {
+            StateValueType.Bool => boolValue,
+            StateValueType.Int32 => intValue,
+            StateValueType.String => stringValue ?? "",
+            _ => throw new InvalidOperationException("Unknown state value type.")
+        };
+
         public bool Equals(StateValue other) => type == other.type && type switch
         {
             StateValueType.Bool => boolValue == other.boolValue,

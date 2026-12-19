@@ -173,8 +173,10 @@ namespace DA2.AdventureFramework.Editor
                         report.Error("SOURCE_ASSET_DIRTY", "Game", null, AssetDatabase.GetAssetPath(source),
                             "Save this source asset before continuing.");
                 }
-                foreach (var source in new Object[] { state, audio }.Concat(rules).Where(item => item))
+                foreach (var source in new Object[] { state, audio }.Concat(rules)
+                    .Concat(migrations.Select(item => item.Migration)).Where(item => item))
                     CheckRuntimeReferences(source, report);
+                var migrationSteps = ResolveMigrations(game, migrations, report, gamePath);
                 if (report.HasErrors)
                     return report;
 
@@ -196,6 +198,8 @@ namespace DA2.AdventureFramework.Editor
                 writer.Write(gameplayLayers);
                 writer.Write(AssetKey(game.ContentConfig));
                 writer.Write(migrations.Length);
+                if (migrations.Length > 0)
+                    writer.Write("runtime-migrations-v1");
                 foreach (var migration in migrations)
                 {
                     writer.Write(migration.FromVersion);
@@ -224,7 +228,7 @@ namespace DA2.AdventureFramework.Editor
                 var definitions = new GameCatalog.RuntimeDefinitions(state,
                     objects.Select(item => new GameCatalog.ObjectStateRecord(item)).ToArray(), rules);
                 snapshot = ScriptableObject.CreateInstance<GameCatalog>();
-                snapshot.SetSnapshot(game.GameId, game.ContentVersion, fingerprint, game.EntrySceneId, scenes, definitions, audio);
+                snapshot.SetSnapshot(game.GameId, game.ContentVersion, fingerprint, game.EntrySceneId, scenes, definitions, audio, migrationSteps);
                 bound = bootstrapCatalog;
             }
             catch (Exception error)
@@ -232,6 +236,33 @@ namespace DA2.AdventureFramework.Editor
                 report.Error("CATALOG_COMPILE_FAILED", "Game", null, gamePath, error.Message);
             }
             return report;
+        }
+
+        private static ContentMigrationStep[] ResolveMigrations(GameConfig game, ContentMigrationReference[] references,
+            ValidationReport report, string gamePath)
+        {
+            if (game.ContentVersion < 1)
+                report.Error("CONTENT_VERSION_INVALID", "GameConfig", null, gamePath, "Use a positive content version.");
+
+            var steps = new Dictionary<int, ContentMigrationStep>();
+            foreach (var reference in references)
+            {
+                if (reference.FromVersion < 1 || reference.ToVersion <= reference.FromVersion ||
+                    reference.ToVersion > game.ContentVersion || steps.ContainsKey(reference.FromVersion) ||
+                    reference.Migration is not ContentMigration migration || !migration || !migration.IsValid())
+                {
+                    report.Error("CONTENT_MIGRATION_INVALID", "GameConfig", null, gamePath,
+                        $"Assign a valid, unique migration for {reference.FromVersion} to {reference.ToVersion}.");
+                    continue;
+                }
+                steps.Add(reference.FromVersion, new ContentMigrationStep(reference.FromVersion, reference.ToVersion, migration));
+            }
+
+            foreach (var step in steps.Values)
+                if (step.ToVersion != game.ContentVersion && !steps.ContainsKey(step.ToVersion))
+                    report.Error("CONTENT_MIGRATION_GAP", "GameConfig", null, gamePath,
+                        $"Migration from {step.FromVersion} stops at {step.ToVersion} before the current version.");
+            return steps.Values.OrderBy(step => step.FromVersion).ToArray();
         }
 
         [Serializable]

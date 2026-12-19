@@ -5,7 +5,8 @@
   "unity": "6000.3",
   "description": "Editor tools for authoring point-and-click adventure games.",
   "dependencies": {
-    "com.unity.inputsystem": "1.20.0"
+    "com.unity.inputsystem": "1.20.0",
+    "com.unity.nuget.newtonsoft-json": "3.2.2"
   },
   "keywords": ["adventure", "scene", "node-editor"]
 }
