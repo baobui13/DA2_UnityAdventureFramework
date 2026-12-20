@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Linq;
 using System.Security.Cryptography;
-using UnityEngine;
 
 namespace DA2.AdventureFramework
 {
@@ -52,9 +51,6 @@ namespace DA2.AdventureFramework
         private readonly SavePreflight preflight;
         private readonly string persistentRoot;
         private readonly Action<SaveWritePhase> fault;
-
-        public SaveStorage(GameCatalog catalog, StateCatalog state)
-            : this(new SavePreflight(catalog, state), Application.persistentDataPath) { }
 
         internal SaveStorage(SavePreflight preflight, string persistentRoot, Action<SaveWritePhase> fault = null)
         {

@@ -7,7 +7,7 @@ namespace DA2.AdventureFramework
     public enum InteractionTrigger { Click, UseItem }
     public enum ConditionKind { HasItem, SelectedItemIs, FlagEquals, ObjectStateEquals }
     public enum RuleComparison { Equals, AtLeast }
-    public enum ActionKind { GiveItem, ConsumeItem, SetFlag, SetObjectState, ShowFeedback, PlayAudio, PlayAnimation, LoadScene }
+    public enum ActionKind { GiveItem, ConsumeItem, SetFlag, SetObjectState, ShowFeedback, PlayAudio, PlayAnimation, LoadScene, StartDialogue }
 
     [Serializable]
     public sealed class RuleCondition
@@ -84,6 +84,8 @@ namespace DA2.AdventureFramework
         public string ActionId => actionId;
         public ActionKind Kind => kind;
         public ActionArgs Args => args;
+        internal bool IsStateMutation => kind is ActionKind.GiveItem or ActionKind.ConsumeItem
+            or ActionKind.SetFlag or ActionKind.SetObjectState;
 
         public RuleAction(string actionId, ActionKind kind, ActionArgs args)
         {

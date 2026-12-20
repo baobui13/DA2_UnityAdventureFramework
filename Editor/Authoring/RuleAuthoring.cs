@@ -102,8 +102,8 @@ namespace DA2.AdventureFramework.Editor
                     if (rule.Actions.Count == 0)
                         yield return $"{trigger.Trigger}: an enabled rule requires an action.";
                     for (int i = 0; i < rule.Actions.Count - 1; i++)
-                        if (rule.Actions[i].Kind == ActionKind.LoadScene)
-                            yield return $"{trigger.Trigger}: Load Scene must be last.";
+                        if (rule.Actions[i].Kind is ActionKind.LoadScene or ActionKind.StartDialogue)
+                            yield return $"{trigger.Trigger}: {rule.Actions[i].Kind} must be last.";
                     covered |= rule.Conditions.Count == 0;
                 }
             }

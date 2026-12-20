@@ -14,3 +14,5 @@ MonoBehaviour:
   m_EditorClassIdentifier: DA2.AdventureFramework.Editor::DA2.AdventureFramework.Editor.ContentConfig
   stateDefinitions: {fileID: 11400000, guid: 521e9f382fc1a8d69b3590f70a079dcc, type: 2}
   audio: {fileID: 11400000, guid: 2c391ec357f9902989a2ebdff8c957d0, type: 2}
+  dialogues:
+  - {fileID: 11400000, guid: 664b8624dcfc41d59004bc9e0aefa755, type: 2}

@@ -5,9 +5,10 @@ namespace DA2.AdventureFramework
 {
     internal sealed class SaveEnvelope
     {
-        public const int CurrentSchema = 1;
+        public const int CurrentSchema = 2;
+        public const int LegacySchema = 1;
 
-        public int SchemaVersion => CurrentSchema;
+        public int SchemaVersion { get; }
         public GameId GameId { get; }
         public int ContentVersion { get; set; }
         public DateTimeOffset SavedAtUtc { get; }
@@ -15,10 +16,12 @@ namespace DA2.AdventureFramework
         public Dictionary<string, int> Inventory { get; }
         public Dictionary<string, StateValue> Flags { get; }
         public Dictionary<string, ObjectStateKey> ObjectStates { get; }
+        public Dictionary<string, string> DialogueProgress { get; }
 
         public SaveEnvelope(GameId gameId, int contentVersion, DateTimeOffset savedAtUtc, SceneId sceneId,
             Dictionary<string, int> inventory, Dictionary<string, StateValue> flags,
-            Dictionary<string, ObjectStateKey> objects)
+            Dictionary<string, ObjectStateKey> objects, Dictionary<string, string> dialogueProgress = null,
+            int schemaVersion = CurrentSchema)
         {
             GameId = gameId;
             ContentVersion = contentVersion;
@@ -27,13 +30,16 @@ namespace DA2.AdventureFramework
             Inventory = inventory;
             Flags = flags;
             ObjectStates = objects;
+            DialogueProgress = dialogueProgress ?? new(StringComparer.Ordinal);
+            SchemaVersion = schemaVersion;
         }
 
         public SaveMetadata Metadata => new(SchemaVersion, GameId, ContentVersion, SavedAtUtc, SceneId);
 
         public static SaveEnvelope Capture(GameId gameId, int version, DateTimeOffset savedAtUtc, SessionSnapshot snapshot) =>
             new(gameId, version, savedAtUtc, snapshot.SceneId, new(snapshot.Inventory, StringComparer.Ordinal),
-                new(snapshot.Flags, StringComparer.Ordinal), new(snapshot.Objects, StringComparer.OrdinalIgnoreCase));
+                new(snapshot.Flags, StringComparer.Ordinal), new(snapshot.Objects, StringComparer.OrdinalIgnoreCase),
+                new(snapshot.DialogueProgress, StringComparer.Ordinal));
     }
 
     public readonly struct SaveMetadata

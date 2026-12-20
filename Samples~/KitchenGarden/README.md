@@ -11,6 +11,14 @@ Open **Window > Adventure Framework > Validate Game** and assign the imported `G
 
 If you reopen Preview or restart the player, click **Load** in the same slot directly from the opening menu. When saving into an occupied slot, confirm **Overwrite**.
 
+## Talk to Caretaker
+
+1. Click the teal **Caretaker** in the Kitchen and ask **Where is the key?**. Read the hint and choose **End conversation**.
+2. Save to a slot, restart the player, and load that slot.
+3. Talk to Caretaker again. The conversation offers a reminder after the hint has been heard.
+
+`Game/CaretakerDialogue.asset` defines the conversation. The **Start Dialogue** action on Caretaker's rules opens it. For editing and save compatibility, see **Dialogue** in the package guide at `Documentation~/KitchenGarden.md`.
+
 ## Open the Canvas or build
 
 - To view both scenes and their rules, open **Window > Adventure Framework > Game Setup**, assign `KitchenGarden.asset` to **Existing GameConfig**, and click **Open Existing**.

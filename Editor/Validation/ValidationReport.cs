@@ -42,7 +42,9 @@ namespace DA2.AdventureFramework.Editor
             if (!asset)
                 return false;
 
-            if (parts.Length == 2 && asset is SceneAsset)
+            if (parts.Length == 2 && asset is DialogueDefinition dialogue)
+                DialogueDefinitionInspector.OpenNode(dialogue, parts[1]);
+            else if (parts.Length == 2 && asset is SceneAsset)
             {
                 var scene = SceneManager.GetSceneByPath(parts[0]);
                 if (!SceneCatalog.IsLoadedScene(scene))

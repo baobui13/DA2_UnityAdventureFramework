@@ -1,0 +1,70 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 56af2e68da34482f9b0f079b969d30c6, type: 3}
+  m_Name: CaretakerDialogue
+  m_EditorClassIdentifier: DA2.AdventureFramework.Runtime::DA2.AdventureFramework.DialogueDefinition
+  dialogueId: caretaker
+  entryNodeId: greeting
+  nodes:
+  - nodeId: greeting
+    speaker: Caretaker
+    text: Looking for a way out to the garden?
+    canClose: 1
+    next:
+    choices:
+    - choiceId: ask-hint
+      label: Where is the key?
+      conditions:
+      - conditionId: hint-unheard
+        kind: 2
+        operand: heardHint
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 0
+        quantity: 1
+      effects:
+      - actionId: mark-hint-heard
+        kind: 2
+        args:
+          operand: heardHint
+          value:
+            type: 0
+            boolValue: 1
+      next: hint
+      progressId: hint-heard
+    - choiceId: ask-reminder
+      label: Remind me how to get to the garden.
+      conditions:
+      - conditionId: hint-heard
+        kind: 2
+        operand: heardHint
+        comparison: 0
+        value:
+          type: 0
+          boolValue: 1
+        quantity: 1
+      effects: []
+      next: hint
+      progressId:
+    - choiceId: goodbye
+      label: Goodbye.
+      conditions: []
+      effects: []
+      next: End
+      progressId:
+  - nodeId: hint
+    speaker: Caretaker
+    text: Pick up the brass key, select it from your inventory, and use it on the back door.
+    canClose: 1
+    next: End
+    choices: []

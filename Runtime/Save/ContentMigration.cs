@@ -11,6 +11,7 @@ namespace DA2.AdventureFramework
         [SerializeField] private IdRename[] items = Array.Empty<IdRename>();
         [SerializeField] private IdRename[] flags = Array.Empty<IdRename>();
         [SerializeField] private IdRename[] objects = Array.Empty<IdRename>();
+        [SerializeField] private DialogueProgressRename[] dialogueProgress = Array.Empty<DialogueProgressRename>();
         [SerializeField] private FlagDefault[] previousFlagDefaults = Array.Empty<FlagDefault>();
         [SerializeField] private ObjectDefault[] previousObjectDefaults = Array.Empty<ObjectDefault>();
 
@@ -21,7 +22,7 @@ namespace DA2.AdventureFramework
                 !TryMapIds(items, StringComparer.Ordinal, out var itemIds) ||
                 !TryMapIds(flags, StringComparer.Ordinal, out var flagIds) ||
                 !TryMapIds(objects, StringComparer.OrdinalIgnoreCase, out var objectIds) ||
-                !TryFlagDefaults(out var flagDefaults) || !TryObjectDefaults(out var objectDefaults))
+                !TryDialogueProgressMap(out var progressIds) || !TryFlagDefaults(out var flagDefaults) || !TryObjectDefaults(out var objectDefaults))
             {
                 diagnostic = "SAVE_INVALID_MIGRATION";
                 return false;
@@ -36,7 +37,7 @@ namespace DA2.AdventureFramework
             if (sceneIds.TryGetValue(envelope.SceneId, out var scene))
                 envelope.SceneId = scene;
             if (Rename(envelope.Inventory, itemIds) && Rename(envelope.Flags, flagIds) &&
-                Rename(envelope.ObjectStates, objectIds))
+                Rename(envelope.ObjectStates, objectIds) && RenameDialogueProgress(envelope.DialogueProgress, progressIds))
                 return true;
 
             diagnostic = "SAVE_MIGRATION_COLLISION";
@@ -46,7 +47,7 @@ namespace DA2.AdventureFramework
         internal bool IsValid() =>
             TryMapScenes(out _) && TryMapIds(items, StringComparer.Ordinal, out _) &&
             TryMapIds(flags, StringComparer.Ordinal, out _) && TryMapIds(objects, StringComparer.OrdinalIgnoreCase, out _) &&
-            TryFlagDefaults(out _) && TryObjectDefaults(out _);
+            TryDialogueProgressMap(out _) && TryFlagDefaults(out _) && TryObjectDefaults(out _);
 
         private bool TryMapScenes(out Dictionary<SceneId, SceneId> map)
         {
@@ -67,6 +68,44 @@ namespace DA2.AdventureFramework
                 if (string.IsNullOrWhiteSpace(row.fromId) || string.IsNullOrWhiteSpace(row.toId) ||
                     !map.TryAdd(row.fromId, row.toId) || !destinations.Add(row.toId))
                     return false;
+            return true;
+        }
+
+        private bool TryDialogueProgressMap(out Dictionary<(string, string), (string, string)> map)
+        {
+            map = new();
+            var destinationOwners = new Dictionary<string, string>(StringComparer.Ordinal);
+            foreach (var row in dialogueProgress)
+            {
+                if (string.IsNullOrWhiteSpace(row.fromDialogueId) || string.IsNullOrWhiteSpace(row.fromProgressId) ||
+                    string.IsNullOrWhiteSpace(row.toDialogueId) || string.IsNullOrWhiteSpace(row.toProgressId) ||
+                    !map.TryAdd((row.fromDialogueId, row.fromProgressId), (row.toDialogueId, row.toProgressId)))
+                    return false;
+
+                // Several values for one source dialogue are mutually exclusive in a slot.
+                if (destinationOwners.TryGetValue(row.toDialogueId, out var owner) && owner != row.fromDialogueId)
+                    return false;
+                destinationOwners[row.toDialogueId] = row.fromDialogueId;
+            }
+            return true;
+        }
+
+        private static bool RenameDialogueProgress(Dictionary<string, string> data,
+            Dictionary<(string, string), (string, string)> map)
+        {
+            if (data.Count == 0 || map.Count == 0)
+                return true;
+            var renamed = new Dictionary<string, string>(data.Count, data.Comparer);
+            foreach (var entry in data)
+            {
+                var source = (entry.Key, entry.Value);
+                var (dialogueId, progressId) = map.GetValueOrDefault(source, source);
+                if (!renamed.TryAdd(dialogueId, progressId))
+                    return false;
+            }
+            data.Clear();
+            foreach (var entry in renamed)
+                data.Add(entry.Key, entry.Value);
             return true;
         }
 
@@ -111,6 +150,15 @@ namespace DA2.AdventureFramework
         {
             public string fromId;
             public string toId;
+        }
+
+        [Serializable]
+        private struct DialogueProgressRename
+        {
+            public string fromDialogueId;
+            public string fromProgressId;
+            public string toDialogueId;
+            public string toProgressId;
         }
 
         [Serializable]

@@ -183,14 +183,15 @@ namespace DA2.AdventureFramework.Editor
             {
                 var state = game.ContentConfig.StateDefinitions;
                 var audio = game.ContentConfig.Audio;
-                foreach (var source in new Object[] { game.ContentConfig, state, audio }.Concat(rules)
+                var dialogues = game.ContentConfig.Dialogues.OrderBy(item => item.DialogueId, StringComparer.Ordinal).ToArray();
+                foreach (var source in new Object[] { game.ContentConfig, state, audio }.Concat(rules).Concat(dialogues)
                     .Concat(migrationSteps.Select(item => item.Migration)).Where(item => item))
                 {
                     if (EditorUtility.IsDirty(source))
                         report.Error("SOURCE_ASSET_DIRTY", "Game", null, AssetDatabase.GetAssetPath(source),
                             "Save this source asset before continuing.");
                 }
-                foreach (var source in new Object[] { state, audio }.Concat(rules)
+                foreach (var source in new Object[] { state, audio }.Concat(rules).Concat(dialogues)
                     .Concat(migrationSteps.Select(item => item.Migration)).Where(item => item))
                     CheckRuntimeReferences(source, report);
                 if (report.HasErrors)
@@ -240,12 +241,19 @@ namespace DA2.AdventureFramework.Editor
                 if (audio)
                     WriteSource(writer, audio);
 
+                if (dialogues.Length > 0)
+                {
+                    writer.Write(dialogues.Length);
+                    foreach (var definition in dialogues)
+                        WriteSource(writer, definition);
+                }
+
                 using var hash = SHA256.Create();
                 string fingerprint = BitConverter.ToString(hash.ComputeHash(buffer.ToArray())).Replace("-", "").ToLowerInvariant();
                 var definitions = new GameCatalog.RuntimeDefinitions(state,
                     objects.Select(item => new GameCatalog.ObjectStateRecord(item)).ToArray(), rules);
                 snapshot = ScriptableObject.CreateInstance<GameCatalog>();
-                snapshot.SetSnapshot(game.GameId, game.ContentVersion, fingerprint, game.EntrySceneId, scenes, definitions, audio, migrationSteps);
+                snapshot.SetSnapshot(game.GameId, game.ContentVersion, fingerprint, game.EntrySceneId, scenes, definitions, audio, migrationSteps, dialogues);
                 bound = bootstrapCatalog;
             }
             catch (Exception error)

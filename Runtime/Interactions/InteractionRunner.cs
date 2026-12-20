@@ -33,9 +33,12 @@ namespace DA2.AdventureFramework
         internal string TargetId { get; }
         internal SessionDraft Draft { get; }
         internal IReadOnlyList<RuleAction> Cues { get; }
+        internal DialogueGraph Dialogue { get; }
+        internal InteractionRequest Request { get; }
 
         internal InteractionResult(InteractionStatus status, string ruleId = null, string actionId = null,
-            string diagnostic = null, SessionDraft draft = null, IReadOnlyList<RuleAction> cues = null, string targetId = null)
+            string diagnostic = null, SessionDraft draft = null, IReadOnlyList<RuleAction> cues = null, string targetId = null, DialogueGraph dialogue = null,
+            InteractionRequest request = default)
         {
             Status = status;
             RuleId = ruleId;
@@ -43,6 +46,8 @@ namespace DA2.AdventureFramework
             Diagnostic = diagnostic;
             Draft = draft;
             Cues = cues;
+            Dialogue = dialogue;
+            Request = request;
             TargetId = targetId;
             Destination = draft?.SceneId ?? default;
         }
@@ -52,15 +57,17 @@ namespace DA2.AdventureFramework
     {
         private readonly AdventureSessionState state;
         private readonly Func<PresentationBatch, string> present;
+        private readonly DialogueSession dialogue;
         private InteractionResult pending;
 
         public InteractionRunner(AdventureSessionState state, Action<RuleAction, long> emit = null)
             : this(state, emit == null ? null : batch => batch.Dispatch(state.Gate, (cue, _) => emit(cue, batch.Epoch))) { }
 
-        internal InteractionRunner(AdventureSessionState state, Func<PresentationBatch, string> present)
+        internal InteractionRunner(AdventureSessionState state, Func<PresentationBatch, string> present, DialogueSession dialogue = null)
         {
             this.state = state ?? throw new ArgumentNullException(nameof(state));
             this.present = present;
+            this.dialogue = dialogue;
         }
 
         public InteractionResult TryInteract(InteractionRequest request, ObjectRuleSet ruleSet)
@@ -142,6 +149,9 @@ namespace DA2.AdventureFramework
                     : Error(result.RuleId, null, "The interaction operation is no longer current.");
             }
 
+            if (result.Dialogue != null)
+                dialogue.Open(result.Dialogue, result.Request, operation);
+
             string diagnostic = null;
             if (present != null)
             {
@@ -186,12 +196,12 @@ namespace DA2.AdventureFramework
                 bool matches = true;
                 foreach (var condition in rule.Conditions)
                 {
-                    if (!TryEvaluate(condition, request, snapshot, out bool matched))
+                    if (!TryEvaluate(state.Catalog, condition, request, snapshot, out bool matched))
                         return Error(rule.RuleId, null, "Invalid condition kind, comparison or operand.");
                     matches &= matched;
                 }
                 if (matches)
-                    return PlanActions(rule, request.TargetId, snapshot.SceneId, draft);
+                    return PlanActions(rule, request, snapshot.SceneId, draft);
             }
 
             var cues = string.IsNullOrWhiteSpace(binding.Fallback) ? null : new[]
@@ -201,7 +211,8 @@ namespace DA2.AdventureFramework
             return new InteractionResult(InteractionStatus.NoMatch, cues: cues);
         }
 
-        private bool TryEvaluate(RuleCondition condition, InteractionRequest request, SessionSnapshot snapshot, out bool matches)
+        internal static bool TryEvaluate(StateCatalog catalog, RuleCondition condition, InteractionRequest request,
+            SessionSnapshot snapshot, out bool matches)
         {
             matches = false;
             if (condition == null || condition.Comparison !=
@@ -213,11 +224,11 @@ namespace DA2.AdventureFramework
             {
                 case ConditionKind.HasItem:
                     matches = snapshot.Quantity(operand) >= condition.Quantity;
-                    return state.Catalog.TryGetItem(operand, out _) && condition.Quantity > 0;
+                    return catalog.TryGetItem(operand, out _) && condition.Quantity > 0;
                 case ConditionKind.SelectedItemIs:
                     matches = request.Trigger == InteractionTrigger.UseItem && operand == request.ItemId &&
                         snapshot.Quantity(operand) > 0;
-                    return state.Catalog.TryGetItem(operand, out _);
+                    return catalog.TryGetItem(operand, out _);
                 case ConditionKind.FlagEquals:
                     if (!snapshot.TryGetFlag(operand, out var flag) || flag.Type != condition.Value.Type)
                         return false;
@@ -225,7 +236,7 @@ namespace DA2.AdventureFramework
                     return true;
                 case ConditionKind.ObjectStateEquals:
                     string target = ResolveTarget(operand, request.TargetId);
-                    if (!state.Catalog.TryGetObject(target, out var definition) || !definition.Allows(condition.ObjectState) ||
+                    if (!catalog.TryGetObject(target, out var definition) || !definition.Allows(condition.ObjectState) ||
                         !snapshot.TryGetObject(target, out var value))
                         return false;
                     matches = value.Equals(condition.ObjectState);
@@ -235,8 +246,10 @@ namespace DA2.AdventureFramework
             }
         }
 
-        private InteractionResult PlanActions(InteractionRule rule, string owner, SceneId source, SessionDraft draft)
+        private InteractionResult PlanActions(InteractionRule rule, InteractionRequest request, SceneId source, SessionDraft draft)
         {
+            string owner = request.TargetId;
+            DialogueGraph graph = null;
             if (rule.Actions.Count == 0)
                 return Error(rule.RuleId, null, "An enabled rule requires at least one action.");
 
@@ -251,17 +264,15 @@ namespace DA2.AdventureFramework
                 var args = action.Args;
                 StateMutation result = action.Kind switch
                 {
-                    ActionKind.GiveItem => draft.Give(args.Operand, args.Quantity),
-                    ActionKind.ConsumeItem => draft.Consume(args.Operand, args.Quantity),
-                    ActionKind.SetFlag => draft.SetFlag(args.Operand, args.Value),
-                    ActionKind.SetObjectState => draft.SetObject(ResolveTarget(args.Operand, owner), args.ObjectState),
+                    ActionKind.StartDialogue when index == rule.Actions.Count - 1 &&
+                        dialogue != null && dialogue.TryPrepare(args.Operand, out graph) => StateMutation.Success,
                     ActionKind.LoadScene when index == rule.Actions.Count - 1 => draft.SetScene(args.Scene),
                     ActionKind.ShowFeedback when !string.IsNullOrWhiteSpace(args.Text) => QueueCue(action, cues),
                     ActionKind.PlayAudio when !string.IsNullOrWhiteSpace(args.Operand) => QueueCue(action, cues),
                     ActionKind.PlayAnimation when !string.IsNullOrWhiteSpace(args.Text) =>
                         QueueCue(new RuleAction(action.ActionId, action.Kind,
                             new ActionArgs(ResolveTarget(args.Operand, owner), text: args.Text)), cues),
-                    _ => StateMutation.InvalidOperand
+                    _ => ApplyMutation(draft, owner, action)
                 };
 
                 if (result != StateMutation.Success)
@@ -275,7 +286,20 @@ namespace DA2.AdventureFramework
                         return Error(rule.RuleId, cue.ActionId, "Only global audio can accompany a scene transition.");
 
             return new InteractionResult(transition ? InteractionStatus.Accepted : InteractionStatus.Committed, rule.RuleId,
-                draft: draft, cues: cues.AsReadOnly(), targetId: owner);
+                draft: draft, cues: cues.AsReadOnly(), targetId: owner, dialogue: graph, request: request);
+        }
+
+        internal static StateMutation ApplyMutation(SessionDraft draft, string owner, RuleAction action)
+        {
+            var args = action.Args;
+            return action.Kind switch
+            {
+                ActionKind.GiveItem => draft.Give(args.Operand, args.Quantity),
+                ActionKind.ConsumeItem => draft.Consume(args.Operand, args.Quantity),
+                ActionKind.SetFlag => draft.SetFlag(args.Operand, args.Value),
+                ActionKind.SetObjectState => draft.SetObject(ResolveTarget(args.Operand, owner), args.ObjectState),
+                _ => StateMutation.InvalidOperand
+            };
         }
 
         private static string ResolveTarget(string operand, string owner) => string.IsNullOrEmpty(operand) ? owner : operand;

@@ -7,7 +7,8 @@ namespace DA2.AdventureFramework.Editor
 {
     internal static class SaveCompatibilityValidator
     {
-        internal static ContentMigrationStep[] Check(GameConfig game, StateCatalog catalog, ValidationReport report)
+        internal static ContentMigrationStep[] Check(GameConfig game, StateCatalog catalog, ValidationReport report,
+            IReadOnlyDictionary<string, DialogueDefinition> dialogues)
         {
             string gamePath = AssetDatabase.GetAssetPath(game);
             var steps = new Dictionary<int, ContentMigrationStep>();
@@ -101,6 +102,20 @@ namespace DA2.AdventureFramework.Editor
                     foreach (string id in populated.ObjectStates.Keys.Except(sparse.ObjectStates.Keys, StringComparer.OrdinalIgnoreCase))
                         if (!catalog.TryGetObject(id, out _))
                             Invalid("CONTENT_MIGRATION_TARGET", $"Object '{id}' is missing from the current content.");
+                }
+
+                var progress = source.FindProperty("dialogueProgress");
+                for (int index = 0; index < progress.arraySize; index++)
+                {
+                    var row = progress.GetArrayElementAtIndex(index);
+                    var sample = Sample(game.EntrySceneId);
+                    sample.DialogueProgress.Add(row.FindPropertyRelative("fromDialogueId").stringValue,
+                        row.FindPropertyRelative("fromProgressId").stringValue);
+                    if (Apply(sample))
+                        foreach (var pair in sample.DialogueProgress)
+                            if (!dialogues.TryGetValue(pair.Key, out var definition) ||
+                                !definition.Nodes.Any(node => node.Choices.Any(choice => choice.ProgressId == pair.Value)))
+                                Invalid("CONTENT_MIGRATION_TARGET", $"Dialogue progress '{pair.Key}/{pair.Value}' is missing.");
                 }
 
                 foreach (string id in SourceIds(source, "scenes"))

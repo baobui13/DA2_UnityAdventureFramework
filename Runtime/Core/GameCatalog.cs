@@ -17,6 +17,7 @@ namespace DA2.AdventureFramework
         [SerializeField] private SceneLocation[] scenes = Array.Empty<SceneLocation>();
         [SerializeField] private RuntimeDefinitions runtimeDefinitions;
         [SerializeField] private AudioLibrary audio;
+        [SerializeField] private DialogueDefinition[] dialogues = Array.Empty<DialogueDefinition>();
 
         [SerializeField] private ContentMigrationStep[] migrations = Array.Empty<ContentMigrationStep>();
 
@@ -29,10 +30,11 @@ namespace DA2.AdventureFramework
         public IReadOnlyList<SceneLocation> Scenes => Array.AsReadOnly(scenes);
         public RuntimeDefinitions Definitions => runtimeDefinitions;
         public AudioLibrary Audio => audio;
+        public IReadOnlyList<DialogueDefinition> Dialogues => Array.AsReadOnly(dialogues);
 
         internal void SetSnapshot(GameId id, int version, string digest, SceneId entry,
             SceneLocation[] locations, RuntimeDefinitions definitions, AudioLibrary audio = null,
-            ContentMigrationStep[] migrationSteps = null)
+            ContentMigrationStep[] migrationSteps = null, DialogueDefinition[] dialogueDefinitions = null)
         {
             gameId = id;
             contentVersion = version;
@@ -43,6 +45,7 @@ namespace DA2.AdventureFramework
             runtimeDefinitions = definitions;
             this.audio = audio;
             migrations = migrationSteps ?? Array.Empty<ContentMigrationStep>();
+            dialogues = dialogueDefinitions ?? Array.Empty<DialogueDefinition>();
         }
 
         internal StateCatalog CreateStateCatalog()

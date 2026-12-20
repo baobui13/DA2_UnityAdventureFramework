@@ -27,6 +27,8 @@ namespace DA2.AdventureFramework
         private UIDocument inventoryDocument;
         private SceneRecoveryHud recoveryHud;
         private InteractionRunner runner;
+        private DialogueHud dialogueHud;
+        public DialogueSession Dialogue { get; private set; }
         private SceneObjectRegistry interactionRegistry;
         private AdventurePresentation presentation;
         public AdventureAudio Audio { get; private set; }
@@ -73,8 +75,12 @@ namespace DA2.AdventureFramework
             presentation = new AdventurePresentation(State, hud, Audio);
             State.Changed += presentation.StateChanged;
             presentation.Rerender();
-            runner = new InteractionRunner(State, batch => presentation.Dispatch(batch, CueEmitted));
             router = new PointerRouter(State, hud, DispatchPointerInteraction);
+            Dialogue = new DialogueSession(State, this.catalog ? this.catalog.Dialogues : Array.Empty<DialogueDefinition>(),
+                id => router?.TryGetInteractable(id, out _) == true);
+            runner = new InteractionRunner(State, batch => presentation.Dispatch(batch, CueEmitted), Dialogue);
+            if (inventoryDocument && this.catalog && this.catalog.Dialogues.Count != 0)
+                dialogueHud = new DialogueHud(inventoryDocument.rootVisualElement, Dialogue);
         }
 
         public SceneCoordinator ConfigureScenes(SceneId entry, IEnumerable<KeyValuePair<SceneId, string>> locations,
@@ -85,7 +91,11 @@ namespace DA2.AdventureFramework
 
             Scenes = new SceneCoordinator(this, entry, locations, layers, previewLoader);
             if (catalog)
-                Saves = new AdventureSaveSession(State, Scenes, new SaveStorage(catalog, State.Catalog), PublishLoadFinished);
+            {
+                var preflight = new SavePreflight(catalog, State.Catalog, Dialogue.Graphs);
+                Saves = new AdventureSaveSession(State, Scenes, new SaveStorage(preflight, Application.persistentDataPath),
+                    PublishLoadFinished);
+            }
             if (inventoryDocument)
             {
                 recoveryHud = new SceneRecoveryHud(inventoryDocument, this, Scenes);
@@ -155,9 +165,12 @@ namespace DA2.AdventureFramework
 
         private void LateUpdate()
         {
+            // Check target loss before accepting any pending world input.
+            _ = Dialogue?.View;
             router?.Dispatch();
             presentation?.Tick(Time.unscaledDeltaTime);
             recoveryHud?.Tick();
+            dialogueHud?.Tick();
         }
 
         // A successful handoff requires the active destination. The caller may retry after binding it.
@@ -286,6 +299,10 @@ namespace DA2.AdventureFramework
             Current = null;
             SceneManager.sceneLoaded -= DispatchSceneLoaded;
             Session?.Close();
+            Dialogue?.Close();
+            Dialogue = null;
+            dialogueHud?.Dispose();
+            dialogueHud = null;
             if (presentation != null)
             {
                 State.Changed -= presentation.StateChanged;
@@ -334,7 +351,13 @@ namespace DA2.AdventureFramework
             router.Release(mouse.position.ReadValue());
         }
 
-        private void OnEscape(InputAction.CallbackContext _) => router?.Escape();
+        private void OnEscape(InputAction.CallbackContext _)
+        {
+            if (Dialogue?.View is { } view)
+                Dialogue.TryClose(view);
+            else
+                router?.Escape();
+        }
 
         private void OnGameplayPress(InputAction.CallbackContext context)
         {

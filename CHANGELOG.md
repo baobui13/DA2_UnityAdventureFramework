@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Author modal NPC conversations with guarded choices and add Caretaker to the Kitchen and Garden sample.
+- Write save schema 2 with committed dialogue progress. Schema 1 slots load with their saved state and empty dialogue progress.
+
 ## 1.0.0-rc.2 — 2026-12-20
 
 - Place the changelog at the package root for Unity Package Manager.

@@ -86,7 +86,7 @@ namespace DA2.AdventureFramework.Runtime.Tests
             var json = Encoding.UTF8.GetString(bytes);
             Assert.That(json.IndexOf("brass-key", StringComparison.Ordinal), Is.LessThan(json.IndexOf("\"z\"", StringComparison.Ordinal)));
             Assert.That(preflight.Read(bytes, out var metadata, out var restored, out diagnostic), Is.EqualTo(SaveStatus.Loaded), diagnostic);
-            Assert.That(metadata.Value.SchemaVersion, Is.EqualTo(1));
+            Assert.That(metadata.Value.SchemaVersion, Is.EqualTo(SaveEnvelope.CurrentSchema));
             Assert.That(metadata.Value.ContentVersion, Is.EqualTo(3));
             Assert.That(metadata.Value.GameId, Is.EqualTo(game.GameId));
             Assert.That(metadata.Value.SavedAtUtc, Is.EqualTo(Timestamp));
@@ -97,7 +97,7 @@ namespace DA2.AdventureFramework.Runtime.Tests
             Assert.That(restored.Objects, Is.EqualTo(snapshot.Objects));
         }
 
-        [TestCase("\"schemaVersion\":1", "\"schemaVersion\":2", "UnsupportedVersion", "SAVE_SCHEMA_VERSION")]
+        [TestCase("\"schemaVersion\":1", "\"schemaVersion\":3", "UnsupportedVersion", "SAVE_SCHEMA_VERSION")]
         [TestCase("\"contentVersion\":3", "\"contentVersion\":4", "UnsupportedVersion", "SAVE_CONTENT_VERSION")]
         [TestCase(Game, "10000000000000000000000000000002", "WrongGame", "SAVE_WRONG_GAME")]
         [TestCase(Garden, LegacyGarden, "MissingContent", "SAVE_SCENE_MISSING")]
@@ -252,7 +252,7 @@ namespace DA2.AdventureFramework.Runtime.Tests
 
         [TestCase(Game, "10000000000000000000000000000002", "WrongGame")]
         [TestCase("\"contentVersion\":3", "\"contentVersion\":4", "UnsupportedVersion")]
-        [TestCase("\"schemaVersion\":1", "\"schemaVersion\":2", "UnsupportedVersion")]
+        [TestCase("\"schemaVersion\":1", "\"schemaVersion\":3", "UnsupportedVersion")]
         [TestCase(Garden, LegacyGarden, "MissingContent")]
         public void IncompatiblePrimaryKeepsDiagnosticEvenWithValidBackup(string from, string to, string expected)
         {
@@ -275,8 +275,8 @@ namespace DA2.AdventureFramework.Runtime.Tests
             }
         }
 
-        [TestCase("{\"schemaVersion\":2,\"futureBody\":{}}", "UnsupportedVersion")]
-        [TestCase("{\"schemaVersion\":2147483648,\"futureBody\":{}}", "UnsupportedVersion")]
+        [TestCase("{\"schemaVersion\":3,\"futureBody\":{}}", "UnsupportedVersion")]
+        [TestCase("{\"schemaVersion\":3147483648,\"futureBody\":{}}", "UnsupportedVersion")]
         [TestCase("{\"schemaVersion\":1,\"gameId\":\"" + Game + "\",\"contentVersion\":4,\"dialogueProgress\":[{}]}", "UnsupportedVersion")]
         [TestCase("{\"schemaVersion\":1,\"gameId\":\"" + Game + "\",\"contentVersion\":2147483648}", "UnsupportedVersion")]
         [TestCase("{\"schemaVersion\":1,\"gameId\":\"10000000000000000000000000000002\",\"contentVersion\":3}", "WrongGame")]

@@ -46,6 +46,25 @@ namespace DA2.AdventureFramework
         private long epoch = ++lastEpoch;
         private long revision;
         private SessionOperation active;
+        private object dialogueModal;
+
+        internal bool HasDialogueModal => dialogueModal != null;
+
+        internal bool OwnsDialogue(object token) => token != null && ReferenceEquals(dialogueModal, token);
+
+        internal bool TryOpenDialogue(SessionOperation operation, object token)
+        {
+            if (!Owns(operation) || HasDialogueModal || token == null)
+                return false;
+            dialogueModal = token;
+            return true;
+        }
+
+        internal void CloseDialogue(object token)
+        {
+            if (OwnsDialogue(token))
+                dialogueModal = null;
+        }
 
         internal bool IsResettingPresentation => active?.ResetsPresentation == true;
 
@@ -67,10 +86,13 @@ namespace DA2.AdventureFramework
                 Begin(false, out operation, restoresSnapshot: true);
         }
 
-        public bool TryBeginGameplay(long sceneEpoch, out SessionOperation operation)
+        public bool TryBeginGameplay(long sceneEpoch, out SessionOperation operation) =>
+            TryBeginGameplay(sceneEpoch, null, out operation);
+
+        internal bool TryBeginGameplay(long sceneEpoch, object token, out SessionOperation operation)
         {
             operation = null;
-            if (status != SessionStatus.Ready || sceneEpoch != epoch)
+            if (status != SessionStatus.Ready || sceneEpoch != epoch || !ReferenceEquals(dialogueModal, token))
                 return false;
 
             return Begin(false, out operation);
@@ -82,7 +104,7 @@ namespace DA2.AdventureFramework
                 return false;
 
             if (operation.ResetsPresentation || sceneChanged)
-                epoch = ++lastEpoch;
+                AdvanceSceneEpoch(operation);
             Finish(SessionStatus.Ready);
             return true;
         }
@@ -101,7 +123,7 @@ namespace DA2.AdventureFramework
             if (!Owns(operation))
                 return false;
 
-            epoch = ++lastEpoch;
+            AdvanceSceneEpoch(operation);
             Finish(SessionStatus.Faulted);
             return true;
         }
@@ -111,6 +133,7 @@ namespace DA2.AdventureFramework
             if (status == SessionStatus.Closed)
                 return;
 
+            dialogueModal = null;
             epoch = ++lastEpoch;
             Finish(SessionStatus.Closed);
         }
@@ -126,7 +149,10 @@ namespace DA2.AdventureFramework
         internal long AdvanceSceneEpoch(SessionOperation operation)
         {
             if (Owns(operation))
+            {
+                dialogueModal = null;
                 epoch = ++lastEpoch;
+            }
             return epoch;
         }
 
@@ -146,7 +172,7 @@ namespace DA2.AdventureFramework
             if (!Owns(operation))
                 return false;
 
-            epoch = ++lastEpoch;
+            AdvanceSceneEpoch(operation);
             Finish(SessionStatus.Menu);
             return true;
         }

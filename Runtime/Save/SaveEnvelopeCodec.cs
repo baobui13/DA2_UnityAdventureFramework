@@ -52,7 +52,8 @@ namespace DA2.AdventureFramework
                     throw new FormatException("Trailing data after envelope.");
 
                 // Protect recognizable foreign and future envelopes before interpreting their payloads.
-                if (Version(root, "schemaVersion") != SaveEnvelope.CurrentSchema)
+                var schema = Version(root, "schemaVersion");
+                if (schema != SaveEnvelope.CurrentSchema && schema != SaveEnvelope.LegacySchema)
                 {
                     diagnostic = "SAVE_SCHEMA_VERSION";
                     return SaveStatus.UnsupportedVersion;
@@ -92,11 +93,14 @@ namespace DA2.AdventureFramework
                 var flags = Entries(root, "flags", StringComparer.Ordinal, ReadFlag);
                 var objects = Entries(root, "objectStates", StringComparer.OrdinalIgnoreCase,
                     row => new ObjectStateKey(String(row, "state")));
-                if (root.TryGetValue("dialogueProgress", out var dialogue) &&
-                    (dialogue is not JArray progress || progress.Count != 0))
+                var progress = new Dictionary<string, string>(StringComparer.Ordinal);
+                if (schema == SaveEnvelope.CurrentSchema)
+                    progress = Entries(root, "dialogueProgress", StringComparer.Ordinal, row => String(row, "progressId"));
+                else if (root.TryGetValue("dialogueProgress", out var dialogue) &&
+                    (dialogue is not JArray legacyProgress || legacyProgress.Count != 0))
                     throw new FormatException("dialogueProgress must be empty in schema 1.");
 
-                envelope = new SaveEnvelope(game, (int)version, savedAt, scene, inventory, flags, objects);
+                envelope = new SaveEnvelope(game, (int)version, savedAt, scene, inventory, flags, objects, progress, (int)schema);
                 return SaveStatus.Loaded;
             }
             catch (Exception error) when (error is JsonException or FormatException or OverflowException or DecoderFallbackException)
@@ -117,7 +121,7 @@ namespace DA2.AdventureFramework
                 // Explicit tokens keep JSON type names and Unity object metadata out of the save.
                 using var writer = new JsonTextWriter(text) { AutoCompleteOnClose = false };
                 writer.WriteStartObject();
-                Value(writer, "schemaVersion", envelope.SchemaVersion);
+                Value(writer, "schemaVersion", SaveEnvelope.CurrentSchema);
                 Value(writer, "gameId", envelope.GameId.ToString());
                 Value(writer, "contentVersion", envelope.ContentVersion);
                 Value(writer, "savedAtUtc", envelope.SavedAtUtc.UtcDateTime.ToString("O", CultureInfo.InvariantCulture));
@@ -129,6 +133,7 @@ namespace DA2.AdventureFramework
                     Value(w, "value", value.ToSaveValue());
                 });
                 WriteEntries(writer, "objectStates", envelope.ObjectStates, (w, key) => Value(w, "state", key.ToString()));
+                WriteEntries(writer, "dialogueProgress", envelope.DialogueProgress, (w, id) => Value(w, "progressId", id));
                 writer.WriteEndObject();
                 writer.Flush();
                 bytes = buffer.ToArray();

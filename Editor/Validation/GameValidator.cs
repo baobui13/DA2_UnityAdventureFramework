@@ -151,10 +151,11 @@ namespace DA2.AdventureFramework.Editor
                 return report;
             }
 
-            var migrations = SaveCompatibilityValidator.Check(game, catalog, report);
+            var dialogues = DialogueAuthoring.Check(config, report);
+            var migrations = SaveCompatibilityValidator.Check(game, catalog, report, dialogues);
             var audioCues = AudioValidation.Check(config ? config.Audio : null, scenes, report);
             foreach (var rule in rules)
-                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], audioCues, report);
+                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], audioCues, report, dialogues);
             if (!report.HasErrors)
                 collectDefinitions?.Invoke(objects.Values, rules.Select(rule => rule.Set), migrations);
             return report;

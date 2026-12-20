@@ -12,11 +12,12 @@ namespace DA2.AdventureFramework
         public IReadOnlyDictionary<string, int> Inventory { get; }
         public IReadOnlyDictionary<string, StateValue> Flags { get; }
         public IReadOnlyDictionary<string, ObjectStateKey> Objects { get; }
+        public IReadOnlyDictionary<string, string> DialogueProgress { get; }
         public long Revision { get; }
 
         internal SessionSnapshot(StateCatalog catalog, SceneId sceneId, long revision,
             IDictionary<string, int> inventory = null, IDictionary<string, StateValue> flags = null,
-            IDictionary<string, ObjectStateKey> objects = null)
+            IDictionary<string, ObjectStateKey> objects = null, IDictionary<string, string> dialogueProgress = null)
         {
             this.catalog = catalog;
             SceneId = sceneId;
@@ -24,6 +25,7 @@ namespace DA2.AdventureFramework
             Inventory = Freeze(inventory, StringComparer.Ordinal);
             Flags = Freeze(flags, StringComparer.Ordinal);
             Objects = Freeze(objects, StringComparer.OrdinalIgnoreCase);
+            DialogueProgress = Freeze(dialogueProgress, StringComparer.Ordinal);
         }
 
         private static IReadOnlyDictionary<string, T> Freeze<T>(IDictionary<string, T> entries, StringComparer comparer) =>
@@ -67,6 +69,7 @@ namespace DA2.AdventureFramework
         private readonly Dictionary<string, int> inventory;
         private readonly Dictionary<string, StateValue> flags;
         private readonly Dictionary<string, ObjectStateKey> objects;
+        private readonly Dictionary<string, string> dialogueProgress;
         private bool sealedDraft;
 
         internal SessionOperation Operation { get; }
@@ -85,6 +88,7 @@ namespace DA2.AdventureFramework
             inventory = content == null ? new(StringComparer.Ordinal) : new(content.Inventory, StringComparer.Ordinal);
             flags = content == null ? new(StringComparer.Ordinal) : new(content.Flags, StringComparer.Ordinal);
             objects = content == null ? new(StringComparer.OrdinalIgnoreCase) : new(content.Objects, StringComparer.OrdinalIgnoreCase);
+            dialogueProgress = content == null ? new(StringComparer.Ordinal) : new(content.DialogueProgress, StringComparer.Ordinal);
         }
 
         public StateMutation Give(string id, int quantity) => ChangeInventory(id, quantity, true);
@@ -149,6 +153,8 @@ namespace DA2.AdventureFramework
             return StateMutation.Success;
         }
 
+        internal void RecordDialogueProgress(string dialogueId, string progressId) => dialogueProgress[dialogueId] = progressId;
+
         private StateMutation Reject(StateMutation result)
         {
             Failed = true;
@@ -168,9 +174,9 @@ namespace DA2.AdventureFramework
         internal SessionSnapshot Preview()
         {
             if (SceneId == Origin.SceneId && Same(Origin.Inventory, inventory) &&
-                Same(Origin.Flags, flags) && Same(Origin.Objects, objects))
+                Same(Origin.Flags, flags) && Same(Origin.Objects, objects) && Same(Origin.DialogueProgress, dialogueProgress))
                 return Origin;
-            return new SessionSnapshot(catalog, SceneId, Origin.Revision + 1, inventory, flags, objects);
+            return new SessionSnapshot(catalog, SceneId, Origin.Revision + 1, inventory, flags, objects, dialogueProgress);
         }
 
         internal void Seal() => sealedDraft = true;
@@ -183,7 +189,8 @@ namespace DA2.AdventureFramework
         private bool notifying;
         private SessionOperation published;
 
-        internal bool IsInteractionModal { get; set; }
+        internal bool IsInteractionModal => BlocksWorldInput || Gate.HasDialogueModal;
+        internal bool BlocksWorldInput { get; set; }
         public SessionGate Gate { get; }
         public StateCatalog Catalog { get; }
         public SessionSnapshot Snapshot => snapshot;
@@ -240,7 +247,7 @@ namespace DA2.AdventureFramework
             if (clearSelection || draft.Operation.ResetsPresentation || snapshot.Quantity(selection.CurrentItemId) == 0)
                 selection = default;
             if (draft.Operation.ResetsPresentation)
-                IsInteractionModal = false;
+                BlocksWorldInput = false;
             if (advanceSceneEpoch || !ReferenceEquals(previous, snapshot) || previousSelection != selection.CurrentItemId)
                 Notify();
             return true;

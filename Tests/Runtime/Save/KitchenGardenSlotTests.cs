@@ -211,7 +211,7 @@ namespace DA2.AdventureFramework.Runtime.Tests
 
                 CheckPreflight("{bad", SaveStatus.Corrupt);
                 CheckPreflight(json.Replace(bootstrap.Catalog.GameId.ToString(), GameId.New().ToString()), SaveStatus.WrongGame);
-                CheckPreflight(json.Replace("\"schemaVersion\":1", "\"schemaVersion\":2"), SaveStatus.UnsupportedVersion);
+                CheckPreflight(json.Replace("\"schemaVersion\":2", "\"schemaVersion\":3"), SaveStatus.UnsupportedVersion);
                 CheckPreflight(json.Replace(FileSceneId(), SceneId.New().ToString()), SaveStatus.MissingContent);
                 CheckPreflight(new string(' ', SaveEnvelopeCodec.MaxBytes + 1), SaveStatus.Corrupt);
                 Assert.That(results, Is.Empty);

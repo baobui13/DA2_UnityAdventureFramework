@@ -43,9 +43,9 @@ namespace DA2.AdventureFramework
 
         public void SetModal(bool blocked)
         {
-            if (state.IsInteractionModal != blocked)
+            if (state.BlocksWorldInput != blocked)
                 CancelInput();
-            state.IsInteractionModal = blocked;
+            state.BlocksWorldInput = blocked;
         }
 
         public void Press(Vector2 position)

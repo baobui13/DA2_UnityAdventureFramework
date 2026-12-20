@@ -40,3 +40,14 @@ Both commands return a nonzero exit status on failure. Build writes `.adventure-
 See the [Unity 6.3 package sample documentation](https://docs.unity3d.com/6000.3/Documentation/Manual/cus-samples.html) and [Build Profiles documentation](https://docs.unity3d.com/6000.3/Documentation/Manual/build-profiles.html).
 
 See the [0.1.0 clean-install check](KitchenGarden-Quickstart-Proof.md) for the prior trial's Git revision, Linux player build, and save/load restart results. See the [upgrade guide](Upgrade-Guide.md) if your project already has an imported sample.
+
+## Dialogue
+
+1. Create a **Dialogue** asset from **Create > Adventure Framework > Dialogue**. Give the asset a Dialogue ID, set its Entry Node ID, and add nodes. Use unique node IDs and choice IDs that are unique within their node.
+2. For a line with no choices, set **Next** to a node ID or `End`. For a line with choices, set **Next** on each choice. Give every reachable node an unconditional path to `End` or a node with **Can Close** enabled. An unconditional choice on that path needs an empty Conditions list and an empty Effects list.
+3. Add the asset to **Dialogues** in Content Config. In an NPC's Object Inspector, add **Start Dialogue** as the last action and enter its Dialogue ID. **Open Dialogue** locates the asset.
+4. Add choice conditions and synchronous effects such as **Set Flag**. Use **At Least** for inventory quantities and **Equals** for the other comparisons. To persist a progress marker with the effects, enter a stable Progress ID. Generate the Game Catalog before previewing or building.
+
+The Caretaker uses `heardHint` to show a reminder after the first hint. Choosing the first hint also records `caretaker/hint-heard` in the slot. Saving returns **Busy** during dialogue. A successful load restores committed state and closes the conversation.
+
+Players with dialogue read schema 1 slots and start with empty dialogue progress. The next save writes schema 2. Older players reject schema 2. When renaming a shipped dialogue or progress ID, increase the Game Config's Content Version and add a mapping for each changed pair in a Content Migration asset. Each destination dialogue in a migration step can receive progress from one source dialogue.

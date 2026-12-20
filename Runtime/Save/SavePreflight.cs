@@ -7,17 +7,20 @@ namespace DA2.AdventureFramework
     {
         private readonly int contentVersion;
         private readonly StateCatalog state;
+        private readonly IReadOnlyDictionary<string, DialogueGraph> dialogues;
         private readonly Dictionary<int, ContentMigrationStep> migrations;
 
         public GameId GameId { get; }
 
-        public SavePreflight(GameCatalog catalog, StateCatalog state)
+        public SavePreflight(GameCatalog catalog, StateCatalog state,
+            IReadOnlyDictionary<string, DialogueGraph> dialogueIndex = null)
         {
             if (!GameId.TryParse(catalog.GameId.ToString(), out var gameId) || catalog.ContentVersion < 1)
                 throw new ArgumentException("Invalid game ID or content version in Game Catalog.", nameof(catalog));
             GameId = gameId;
             contentVersion = catalog.ContentVersion;
             this.state = state;
+            dialogues = dialogueIndex ?? DialogueGraph.Index(catalog.Dialogues);
             migrations = new();
             foreach (var step in catalog.Migrations)
             {
@@ -96,7 +99,17 @@ namespace DA2.AdventureFramework
                     return SaveStatus.MissingContent;
             }
 
-            snapshot = new SessionSnapshot(state, envelope.SceneId, 0, envelope.Inventory, envelope.Flags, envelope.ObjectStates);
+            foreach (var entry in envelope.DialogueProgress)
+            {
+                if (!dialogues.TryGetValue(entry.Key, out var graph) || !graph.HasProgress(entry.Value))
+                {
+                    diagnostic = "SAVE_DIALOGUE_PROGRESS_INVALID: " + entry.Key;
+                    return SaveStatus.MissingContent;
+                }
+            }
+
+            snapshot = new SessionSnapshot(state, envelope.SceneId, 0, envelope.Inventory, envelope.Flags,
+                envelope.ObjectStates, envelope.DialogueProgress);
             diagnostic = null;
             return SaveStatus.Loaded;
         }

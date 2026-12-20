@@ -8,7 +8,7 @@ namespace DA2.AdventureFramework.Editor
     internal static class RuleInspector
     {
         public static void Draw(VisualElement host, ObjectRuleSet set, Action refresh,
-            Func<GameplayPort, VisualElement> portView)
+            Func<GameplayPort, VisualElement> portView, ContentConfig content)
         {
             var editor = new VisualElement { name = "rule-inspector" };
             host.Add(editor);
@@ -127,6 +127,23 @@ namespace DA2.AdventureFramework.Editor
                         string actionId = action.FindPropertyRelative("actionId").stringValue;
                         switch (kind)
                         {
+                            case ActionKind.StartDialogue:
+                                Field(actionPanel, args, "operand", "Dialogue ID");
+                                var open = new Button(() =>
+                                {
+                                    string id = args.FindPropertyRelative("operand").stringValue;
+                                    if (!content)
+                                        return;
+                                    foreach (var definition in content.Dialogues)
+                                        if (definition && definition.DialogueId == id)
+                                        {
+                                            Selection.activeObject = definition;
+                                            EditorGUIUtility.PingObject(definition);
+                                            return;
+                                        }
+                                }) { text = "Open Dialogue" };
+                                actionPanel.Add(open);
+                                break;
                             case ActionKind.LoadScene:
                                 actionPanel.Add(portView(new GameplayPort(set, ruleId, actionId, CanvasNodeKind.Scene)));
                                 break;
