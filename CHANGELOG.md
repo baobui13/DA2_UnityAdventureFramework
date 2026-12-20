@@ -1,9 +1,12 @@
 # Changelog
 
-## Unreleased
+## 1.0.0-rc.3 — 2026-12-20
 
 - Author modal NPC conversations with guarded choices and add Caretaker to the Kitchen and Garden sample.
 - Write save schema 2 with committed dialogue progress. Schema 1 slots load with their saved state and empty dialogue progress.
+- Reduce Canvas drag and scene-reconciliation work and restore group bounds when a child resize is canceled.
+- Skip file-only diagnostic locations in the asset and GameObject selection commands.
+- Provide an opt-in Linux Unity Test Framework player workflow for CI.
 
 ## 1.0.0-rc.2 — 2026-12-20
 
@@ -21,4 +24,4 @@
 
 ### Upgrade from 0.1.0
 
-The RC keeps Game Catalog artifact schema 1 and save schema 1. Preserve game and content IDs when updating the package. The [upgrade guide](Documentation~/Upgrade-Guide.md) covers existing projects, imported samples, and save slots.
+RC1 kept Game Catalog artifact schema 1 and save schema 1. Preserve game and content IDs when updating the package. The [upgrade guide](Documentation~/Upgrade-Guide.md) covers existing projects, imported samples, and save slots.

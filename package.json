@@ -1,7 +1,7 @@
 {
   "name": "com.da2.adventure-framework",
   "displayName": "Adventure Framework",
-  "version": "1.0.0-rc.2",
+  "version": "1.0.0-rc.3",
   "unity": "6000.3",
   "description": "Author, preview, and build point-and-click adventure games in Unity.",
   "dependencies": {
@@ -12,7 +12,7 @@
   "samples": [
     {
       "displayName": "Kitchen and Garden",
-      "description": "A playable point-and-click puzzle with inventory, animation, audio, and save slots.",
+      "description": "A playable point-and-click puzzle with inventory, animation, audio, Caretaker dialogue, and save slots.",
       "path": "Samples~/KitchenGarden"
     }
   ]

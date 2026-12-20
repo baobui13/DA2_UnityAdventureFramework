@@ -1,9 +1,9 @@
 # DA2_UnityAdventureFramework
-A Unity package for building point-and-click adventure games with visual authoring, interaction rules, inventory, animation, audio, and persistent game state.
+A Unity package for building point-and-click adventure games with visual authoring, interaction rules, inventory, animation, audio, dialogue, and persistent game state.
 
 Import **Kitchen and Garden** from this package's **Samples** tab in Package Manager to play the demo, inspect its Canvas, or build a Linux player. [Install and run the sample](Documentation~/KitchenGarden.md).
 
-See the [1.0.0-rc.2 release notes](Documentation~/Release-Candidate.md), [upgrade guide](Documentation~/Upgrade-Guide.md), and [changelog](CHANGELOG.md).
+See the [1.0.0-rc.3 release notes](Documentation~/Release-Candidate.md), [upgrade guide](Documentation~/Upgrade-Guide.md), and [changelog](CHANGELOG.md).
 
 For package verification, see [Run the Linux test player](Documentation~/Linux-Test-Player.md).
 
@@ -25,7 +25,7 @@ To draw a presentation link, use **Presentation Link → Start Here** on the sou
 
 Each workspace saves group sizes, collapsed state and presentation links. Pan, zoom and Snap are personal view preferences.
 
-To discover the package's Edit Mode tests when installed from a local path, enable `com.da2.adventure-framework` in the test project's `testables` array, then open **Window > General > Test Runner**.
+To discover the package's Edit Mode tests in a consuming project, add `com.da2.adventure-framework` to the project's `testables` array, then open **Window > General > Test Runner**.
 
 ## Author prefabs and scene objects
 
