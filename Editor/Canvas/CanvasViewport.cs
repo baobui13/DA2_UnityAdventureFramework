@@ -43,12 +43,41 @@ namespace DA2.AdventureFramework.Editor
         {
             public ICanvasNode Node;
             public VisualElement Element;
+            public Label Title;
+            public Label Status;
             public Card Parent;
             public Rect Display;
             public Rect Minimum;
             public Vector2 Offset;
             public bool Expanded;
+            public bool HasToggle;
+            public bool HasGrip;
             public Rect World => Parent == null ? Display : new Rect(Display.position + Parent.Display.position, Display.size);
+        }
+
+        private readonly struct CardLayout
+        {
+            public readonly ICanvasNode Node;
+            public readonly string ParentKey;
+            public readonly Rect Bounds;
+            public readonly Rect Minimum;
+            public readonly Vector2 Offset;
+            public readonly bool Expanded;
+
+            public CardLayout(ICanvasNode node, Rect bounds, string parentKey = null, Vector2 offset = default,
+                Rect minimum = default, bool expanded = false)
+            {
+                Node = node;
+                Bounds = bounds;
+                ParentKey = parentKey;
+                Offset = offset;
+                Minimum = minimum;
+                Expanded = expanded;
+            }
+
+            public bool Matches(Card card, bool hasToggle) => Node.ViewKey == card.Node.ViewKey &&
+                Node.Kind == card.Node.Kind && ParentKey == card.Parent?.Node.ViewKey &&
+                Expanded == card.Expanded && Node.CanEditLayout == card.HasGrip && hasToggle == card.HasToggle;
         }
 
         internal const float MinimumZoom = 0.25f;
@@ -64,13 +93,18 @@ namespace DA2.AdventureFramework.Editor
         private readonly List<VisualElement> edgeMeshes = new();
         private readonly VisualElement marquee = new();
         private readonly Dictionary<string, Card> cards = new(StringComparer.Ordinal);
+        private readonly List<Card> cardOrder = new();
+        private readonly List<CardLayout> cardLayouts = new();
         private readonly HashSet<string> selection = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Rect> anchors = new(StringComparer.Ordinal);
+        private readonly HashSet<string> changedAnchors = new(StringComparer.Ordinal);
         private readonly List<CanvasEdgeVisual> visuals = new();
         private readonly Dictionary<string, string> proxies = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<CanvasEdge>> proxyEdges = new(StringComparer.Ordinal);
+        private readonly List<Button> proxyButtons = new();
         private readonly HashSet<Card> resizedFrames = new();
         private IReadOnlyList<CanvasEdge> edges = Array.Empty<CanvasEdge>();
+        private Action<string> toggleScene;
         private (Card card, Rect layout)[] moving = Array.Empty<(Card, Rect)>();
         private CanvasLayoutChange[] preview = Array.Empty<CanvasLayoutChange>();
         private string primary;
@@ -144,16 +178,13 @@ namespace DA2.AdventureFramework.Editor
             IReadOnlyList<CanvasEdge> projectedEdges, IReadOnlyDictionary<string, string> collapsedChildren)
         {
             CancelGesture();
-            foreach (var card in cards.Values)
-                if (card.Parent == null)
-                    card.Element.RemoveFromHierarchy();
-
-            cards.Clear();
+            toggleScene = toggle;
             edges = projectedEdges;
             proxies.Clear();
             foreach (var pair in collapsedChildren)
                 proxies.Add(pair.Key, pair.Value);
 
+            cardLayouts.Clear();
             foreach (var scene in nodes)
             {
                 if (!groups.TryGetValue(scene.SceneGuid, out var children))
@@ -161,19 +192,36 @@ namespace DA2.AdventureFramework.Editor
 
                 Rect minimum = GetFrameBounds(scene.Layout, children, out Vector2 offset);
                 var bounds = new Rect(minimum.position, Vector2.Max(minimum.size, scene.ExpandedSize));
-                var frame = AddCard(null, scene, bounds, Vector2.zero, toggle, true);
-                frame.Minimum = minimum;
+                cardLayouts.Add(new CardLayout(scene, bounds, minimum: minimum, expanded: true));
                 foreach (var child in children)
                 {
                     var layout = child.Layout;
                     layout.position += offset;
-                    AddCard(frame, child, layout, offset, null, false);
+                    cardLayouts.Add(new CardLayout(child, layout, scene.ViewKey, offset));
                 }
             }
 
             foreach (var scene in nodes)
                 if (!groups.ContainsKey(scene.SceneGuid))
-                    AddCard(null, scene, scene.Layout, Vector2.zero, toggle, false);
+                    cardLayouts.Add(new CardLayout(scene, scene.Layout));
+
+            if (CanReuseCards())
+            {
+                for (int i = 0; i < cardLayouts.Count; i++)
+                    RefreshCard(cardOrder[i], cardLayouts[i]);
+            }
+            else
+            {
+                foreach (var card in cardOrder)
+                    if (card.Parent == null)
+                        card.Element.RemoveFromHierarchy();
+                cards.Clear();
+                cardOrder.Clear();
+                foreach (var layout in cardLayouts)
+                    AddCard(layout);
+                edgeLayer.BringToFront();
+            }
+            cardLayouts.Clear();
 
             selection.IntersectWith(cards.Keys);
             if (primary != selected && selected != null && cards.ContainsKey(selected))
@@ -185,8 +233,23 @@ namespace DA2.AdventureFramework.Editor
             DrawSelection();
             RebuildEdges();
             BuildProxyButtons();
-            edgeLayer.BringToFront();
         }
+
+        private bool CanReuseCards()
+        {
+            if (cardLayouts.Count != cardOrder.Count)
+                return false;
+            for (int i = 0; i < cardLayouts.Count; i++)
+            {
+                var layout = cardLayouts[i];
+                if (!layout.Matches(cardOrder[i], HasToggle(layout)))
+                    return false;
+            }
+            return true;
+        }
+
+        private bool HasToggle(CardLayout layout) =>
+            layout.ParentKey == null && toggleScene != null && !layout.Node.HasWarning;
 
         internal static Rect GetFrameBounds(Rect scene, IReadOnlyList<ICanvasNode> children, out Vector2 offset)
         {
@@ -203,43 +266,47 @@ namespace DA2.AdventureFramework.Editor
             return scene;
         }
 
-        private Card AddCard(Card parent, ICanvasNode node, Rect rect, Vector2 offset, Action<string> toggle, bool expanded)
+        private void AddCard(CardLayout layout)
         {
+            var node = layout.Node;
+            Card parent = layout.ParentKey == null ? null : cards[layout.ParentKey];
             var card = new Card
             {
-                Node = node, Parent = parent, Offset = offset, Expanded = expanded,
+                Parent = parent,
+                Expanded = layout.Expanded,
+                HasToggle = HasToggle(layout),
+                HasGrip = node.CanEditLayout,
                 Element = new VisualElement
                 {
-                    userData = node,
                     focusable = true,
-                    usageHints = expanded ? UsageHints.GroupTransform : UsageHints.DynamicTransform
+                    usageHints = layout.Expanded ? UsageHints.GroupTransform : UsageHints.DynamicTransform
                 }
             };
             var element = card.Element;
             element.AddToClassList("adventure-node");
-            element.EnableInClassList("adventure-scene-frame", expanded);
+            element.EnableInClassList("adventure-scene-frame", layout.Expanded);
             element.EnableInClassList("adventure-object-node", node.Kind == CanvasNodeKind.Object);
-            ApplyLayout(card, rect);
 
             var header = new VisualElement();
             header.AddToClassList("adventure-node-header");
-            var title = new Label(node.Title) { tooltip = node.Tooltip, name = "node-title" };
+            var title = new Label { name = "node-title" };
+            card.Title = title;
             title.AddToClassList("adventure-node-title");
             title.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, card, false));
             header.Add(title);
-            if (toggle != null && !node.HasWarning)
+            if (card.HasToggle)
             {
-                header.Add(new Button(() => toggle(node.ViewKey)) { text = expanded ? "−" : "+",
-                    tooltip = expanded ? "Collapse scene" : "Expand scene" });
+                header.Add(new Button(() => toggleScene(card.Node.ViewKey)) { text = layout.Expanded ? "−" : "+",
+                    tooltip = layout.Expanded ? "Collapse scene" : "Expand scene" });
             }
             element.Add(header);
 
-            var status = new Label(node.Subtitle);
+            var status = new Label();
+            card.Status = status;
             status.AddToClassList("adventure-node-status");
-            status.EnableInClassList("adventure-warning", node.HasWarning);
             element.Add(status);
 
-            if (node.CanEditLayout)
+            if (card.HasGrip)
             {
                 var grip = new VisualElement { tooltip = "Resize node", name = "node-resize" };
                 grip.AddToClassList("adventure-resize");
@@ -251,21 +318,39 @@ namespace DA2.AdventureFramework.Editor
             {
                 if (evt.button != 0)
                     return;
-                ChooseNode(node.ViewKey, evt.shiftKey, false);
+                ChooseNode(card.Node.ViewKey, evt.shiftKey, false);
                 evt.StopPropagation();
             });
             element.RegisterCallback<KeyDownEvent>(evt =>
             {
                 if (evt.keyCode is KeyCode.Return or KeyCode.KeypadEnter && ReferenceEquals(evt.target, element))
                 {
-                    ChooseNode(node.ViewKey, false, false);
-                    NodeActivated?.Invoke(node.ViewKey);
+                    ChooseNode(card.Node.ViewKey, false, false);
+                    NodeActivated?.Invoke(card.Node.ViewKey);
                     evt.StopPropagation();
                 }
             });
+            RefreshCard(card, layout);
             (parent?.Element ?? content).Add(element);
             cards.Add(node.ViewKey, card);
-            return card;
+            cardOrder.Add(card);
+        }
+
+        private static void RefreshCard(Card card, CardLayout layout)
+        {
+            var node = layout.Node;
+            card.Node = node;
+            card.Element.userData = node;
+            card.Offset = layout.Offset;
+            card.Minimum = layout.Minimum;
+            if (!card.Display.Equals(layout.Bounds))
+                ApplyLayout(card, layout.Bounds);
+            card.Title.text = node.Title;
+            string tooltip = node.Tooltip;
+            if (card.Title.tooltip != tooltip)
+                card.Title.tooltip = tooltip;
+            card.Status.text = node.Subtitle;
+            card.Status.EnableInClassList("adventure-warning", node.HasWarning);
         }
 
         public void SetSelection(string key)
@@ -548,7 +633,7 @@ namespace DA2.AdventureFramework.Editor
                 ApplyLayout(parent, bounds);
             }
             if (geometryChanged)
-                RebuildEdges();
+                UpdatePreviewEdges();
         }
 
         private static Vector2 SnapPoint(Vector2 value) =>
@@ -634,7 +719,7 @@ namespace DA2.AdventureFramework.Editor
                     restored.size = Vector2.Max(restored.size, ((SceneNode)frame.Node).ExpandedSize);
                     ApplyLayout(frame, restored);
                 }
-                RebuildEdges();
+                UpdatePreviewEdges();
             }
         }
 
@@ -691,6 +776,7 @@ namespace DA2.AdventureFramework.Editor
                 if (!string.IsNullOrEmpty(card.Node.NodeId) && !card.Node.HasWarning)
                     anchors[card.Node.NodeId] = card.World;
             int index = 0;
+            int dirtyMesh = -1;
             foreach (var edge in edges)
             {
                 if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual))
@@ -698,24 +784,17 @@ namespace DA2.AdventureFramework.Editor
                     if (index == visuals.Count)
                     {
                         visuals.Add(visual);
-                        RepaintEdgeMesh(index);
+                        RepaintChangedEdgeMesh(index, ref dirtyMesh);
                     }
-                    else
-                    {
-                        var previous = visuals[index];
-                        if (previous.Edge != visual.Edge || !previous.From.Equals(visual.From) ||
-                            !previous.To.Equals(visual.To) || previous.MissingFrom != visual.MissingFrom ||
-                            previous.MissingTo != visual.MissingTo)
-                            RepaintEdgeMesh(index);
-                        visuals[index] = visual;
-                    }
+                    else if (UpdateEdgeVisual(index, visual))
+                        RepaintChangedEdgeMesh(index, ref dirtyMesh);
                     index++;
                 }
             }
             if (index < visuals.Count)
             {
                 visuals.RemoveRange(index, visuals.Count - index);
-                RepaintEdgeMesh(index);
+                RepaintChangedEdgeMesh(index, ref dirtyMesh);
             }
 
             int requiredMeshes = (visuals.Count + EdgesPerMesh - 1) / EdgesPerMesh;
@@ -736,6 +815,56 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
+        private void UpdatePreviewEdges()
+        {
+            // A gesture only changes geometry. The visible endpoints and proxy mappings stay fixed.
+            changedAnchors.Clear();
+            foreach (var card in cards.Values)
+            {
+                string id = card.Node.NodeId;
+                if (string.IsNullOrEmpty(id) || card.Node.HasWarning || !anchors.TryGetValue(id, out var previous))
+                    continue;
+                var bounds = card.World;
+                if (previous.Equals(bounds))
+                    continue;
+                anchors[id] = bounds;
+                changedAnchors.Add(id);
+            }
+            if (changedAnchors.Count == 0)
+                return;
+
+            int dirtyMesh = -1;
+            for (int index = 0; index < visuals.Count; index++)
+            {
+                var previous = visuals[index];
+                var edge = previous.Edge;
+                if (!changedAnchors.Contains(previous.FromProxy ?? edge.From.NodeId) &&
+                    !changedAnchors.Contains(previous.ToProxy ?? edge.To.NodeId))
+                    continue;
+                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual) && UpdateEdgeVisual(index, visual))
+                    RepaintChangedEdgeMesh(index, ref dirtyMesh);
+            }
+        }
+
+        private bool UpdateEdgeVisual(int index, CanvasEdgeVisual visual)
+        {
+            var previous = visuals[index];
+            visuals[index] = visual;
+            return previous.Edge != visual.Edge || !previous.From.Equals(visual.From) ||
+                !previous.To.Equals(visual.To) || previous.MissingFrom != visual.MissingFrom ||
+                previous.MissingTo != visual.MissingTo;
+        }
+
+        private void RepaintChangedEdgeMesh(int edgeIndex, ref int dirtyMesh)
+        {
+            // The caller visits edges in draw order, so all changes to a mesh are contiguous.
+            int index = edgeIndex / EdgesPerMesh;
+            if (index == dirtyMesh)
+                return;
+            dirtyMesh = index;
+            RepaintEdgeMesh(edgeIndex);
+        }
+
         private void RepaintEdgeMesh(int edgeIndex)
         {
             int meshIndex = edgeIndex / EdgesPerMesh;
@@ -745,16 +874,22 @@ namespace DA2.AdventureFramework.Editor
 
         private void BuildProxyButtons()
         {
+            foreach (var button in proxyButtons)
+                button.RemoveFromHierarchy();
+            proxyButtons.Clear();
             proxyEdges.Clear();
             foreach (var visual in visuals)
             {
                 AddProxy(visual.FromProxy, CanvasPortKey.Out, visual.Edge);
                 AddProxy(visual.ToProxy, CanvasPortKey.In, visual.Edge);
             }
+            if (proxyEdges.Count == 0)
+                return;
 
+            var ports = new[] { CanvasPortKey.In, CanvasPortKey.Out };
             foreach (var card in cards.Values)
             {
-                foreach (var port in new[] { CanvasPortKey.In, CanvasPortKey.Out })
+                foreach (var port in ports)
                 {
                     var choices = EdgesAtProxy(card.Node.NodeId, port);
                     if (choices.Count == 0)
@@ -770,6 +905,7 @@ namespace DA2.AdventureFramework.Editor
                     proxy.style.right = port == CanvasPortKey.Out ? 0 : StyleKeyword.Auto;
                     proxy.clicked += () => ProxySelected?.Invoke(choices);
                     card.Element.Add(proxy);
+                    proxyButtons.Add(proxy);
                 }
             }
         }

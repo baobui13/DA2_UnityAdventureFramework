@@ -218,6 +218,9 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(created.Status, Is.EqualTo(CommandStatus.Success), created.Diagnostic?.Message);
             window.ShowSceneResult(created, created.Value, new Vector2(482, 32));
             string newNodeId = workspace.Find(created.Value).NodeId;
+            Label GardenTitle() => window.rootVisualElement.Query<Label>("node-title").ToList()
+                .Single(title => (title.parent.parent.userData as SceneNode)?.SceneGuid == garden);
+            var gardenTitle = GardenTitle();
 
             int previousReads = counted.Reads;
             Assert.That(SceneAssetCommands.Rename(garden, "Courtyard").Status, Is.EqualTo(CommandStatus.Success));
@@ -229,6 +232,9 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(counted.Reads, Is.EqualTo(previousReads + 1));
             Assert.That(workspace.Find(garden).Layout, Is.EqualTo(initial));
             Assert.That(workspace.Find(garden).Title, Is.EqualTo("Courtyard"));
+            Assert.That(GardenTitle(), Is.SameAs(gardenTitle));
+            Assert.That(gardenTitle.text, Is.EqualTo("Courtyard"));
+            Assert.That(gardenTitle.parent.parent.userData, Is.SameAs(workspace.Find(garden)));
             Assert.That(workspace.Find(garden).NodeId, Is.EqualTo(id));
             Assert.That(workspace.Find(created.Value).NodeId, Is.EqualTo(newNodeId));
             Assert.That(workspace.Find(created.Value).Layout.position, Is.EqualTo(new Vector2(482, 32)));

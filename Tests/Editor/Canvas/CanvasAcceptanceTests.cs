@@ -271,6 +271,94 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
         }
 
         [UnityTest, Explicit("Run this graphics case in its own Editor invocation.")]
+        public IEnumerator GroupMoveAndChildResizeKeepPreviewEdgesInSyncWithPicking()
+        {
+            RequireGraphics();
+            workspace.Reconcile(new FakeSceneCatalog(), "Assets");
+            var kitchen = workspace.Find(Kitchen);
+            var garden = workspace.Find(Garden);
+            var hall = workspace.Find(Hall);
+            var original = new Rect(32, 32, 240, 112);
+            workspace.CommitLayout(kitchen, original);
+            workspace.CommitLayout(garden, new Rect(600, 96, 240, 112));
+            workspace.CommitLayout(hall, new Rect(400, 440, 240, 112));
+            workspace.SetCollapsed(kitchen, false);
+            workspace.CommitObjectLayout(Kitchen, "key", new Rect(0, 0, 160, 80));
+            workspace.CommitObjectLayout(Kitchen, "door", new Rect(220, 128, 160, 80));
+            var key = new FixtureChild(workspace.ObjectLayouts.First(), kitchen.NodeId);
+            var door = new FixtureChild(workspace.ObjectLayouts.Last(), kitchen.NodeId);
+            var inside = workspace.ConnectPresentation(key, door);
+            var outside = workspace.ConnectPresentation(door, garden);
+            var stationary = workspace.ConnectPresentation(hall, garden);
+            var groups = new Dictionary<string, IReadOnlyList<ICanvasNode>> { [Kitchen] = new[] { key, door } };
+
+            dockAnchor = ScriptableObject.CreateInstance<CanvasDockAnchor>();
+            dockAnchor.position = new Rect(40, 40, 920, 630);
+            dockAnchor.rootVisualElement.styleSheets.Add(AssetDatabase.LoadAssetAtPath<StyleSheet>(
+                "Packages/com.da2.adventure-framework/Editor/Canvas/AdventureCanvas.uss"));
+            var viewport = new CanvasViewport { Snap = true };
+            dockAnchor.rootVisualElement.Add(viewport);
+            var proxies = new Dictionary<string, string>();
+            void Project() => viewport.SetNodes(workspace.Nodes, null, groups, _ => { }, workspace.PresentationEdges, proxies);
+            Project();
+            viewport.SetView(Vector2.zero, 1f);
+            dockAnchor.Show();
+            yield return null;
+            yield return null;
+
+            CanvasEdgeVisual Visual(CanvasEdge edge) => viewport.EdgeVisuals.Single(item => item.Edge == edge);
+            VisualElement Card(ICanvasNode node) => viewport.Query<VisualElement>(name: "node-title").ToList()
+                .Single(title => title.parent.parent.userData == node).parent.parent;
+
+            viewport.LayoutCommitted += changes =>
+            {
+                workspace.CommitLayouts(changes);
+                Project();
+            };
+            var internalBefore = Visual(inside);
+            var externalBefore = Visual(outside);
+            var stationaryBefore = Visual(stationary);
+            var title = Card(kitchen).Q<Label>("node-title");
+            var start = title.worldBound.center;
+            Send(title, EventType.MouseDown, start);
+            Send(viewport, EventType.MouseDrag, start + new Vector2(3, 3));
+            Assert.That(Visual(inside).From, Is.EqualTo(internalBefore.From));
+            Assert.That(Visual(outside).To, Is.EqualTo(externalBefore.To));
+
+            var delta = new Vector2(32, 48);
+            Send(viewport, EventType.MouseDrag, start + delta);
+            Assert.That(Visual(inside).From, Is.EqualTo(internalBefore.From + delta));
+            Assert.That(Visual(inside).To, Is.EqualTo(internalBefore.To + delta));
+            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From + delta));
+            Assert.That(Visual(outside).To, Is.EqualTo(externalBefore.To));
+            Assert.That(Visual(stationary).From, Is.EqualTo(stationaryBefore.From));
+            Assert.That(viewport.PickEdge(viewport.GraphToView(Visual(inside).Point(0.5f))), Is.EqualTo(inside.EdgeId));
+            Assert.That(viewport.PickEdge(viewport.GraphToView(Visual(outside).Point(0.5f))), Is.EqualTo(outside.EdgeId));
+            Assert.That(kitchen.Layout, Is.EqualTo(original));
+            Send(viewport, EventType.MouseUp, start + delta);
+            Assert.That(workspace.Find(Kitchen).Layout.position, Is.EqualTo(original.position + delta));
+            Undo.PerformUndo();
+            Project();
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original));
+            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From));
+            Undo.PerformRedo();
+            Project();
+            Assert.That(workspace.Find(Kitchen).Layout.position, Is.EqualTo(original.position + delta));
+            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From + delta));
+
+            var grip = Card(door).Q("node-resize");
+            start = grip.worldBound.center;
+            var afterMove = Visual(outside);
+            Send(grip, EventType.MouseDown, start);
+            Send(viewport, EventType.MouseDrag, start + new Vector2(32, 16));
+            Assert.That(Visual(outside).From, Is.EqualTo(afterMove.From + new Vector2(32, 0)));
+            Assert.That(Visual(inside).To, Is.EqualTo(internalBefore.To + delta));
+            viewport.CancelGesture();
+            Assert.That(Visual(outside).From, Is.EqualTo(afterMove.From));
+            Assert.That(workspace.ObjectLayouts.Last().Layout.size, Is.EqualTo(new Vector2(160, 80)));
+        }
+
+        [UnityTest, Explicit("Run this graphics case in its own Editor invocation.")]
         public IEnumerator SelectingCollapsedProxyListsAndSelectsIndividualEdges()
         {
             RequireGraphics();

@@ -2,7 +2,7 @@
 
 Unity **6000.3.25f1**, Ubuntu **26.04.1 LTS** x86-64, Intel Core i9-13900H, 62,662 MiB RAM, Intel Iris Xe with Mesa 26.2.4. Canvas runs used the working tree based on `8773227`. Player measurements used the Linux build from the [clean Git tag test](KitchenGarden-Quickstart-Proof.md).
 
-**SC-04 passed on the review configuration.** The final 1280 × 800 run measured **32.147 ms** pooled drag p95 against the **33 ms** target and **193.927 ms** post-import reconcile p95 against the **250 ms** target. An earlier review run on the same configuration measured **23.794 ms** and **229.450 ms** respectively.
+**SC-04 passed in the T045 review.** The final 1280 × 800 run measured **32.147 ms** pooled drag p95 against the **33 ms** target and **193.927 ms** post-import reconcile p95 against the **250 ms** target. An earlier review run on the same configuration measured **23.794 ms** and **229.450 ms** respectively.
 
 ## Canvas workload
 
@@ -30,6 +30,20 @@ The completed runs used Xvfb. Vulkan rendered on Iris Xe with Mesa's software pr
 | All | 1,449 | 20.397 ms | 32.147 ms | 50.459 ms |
 
 For the final ten renames, post-import p50 was 170.176 ms and p95/max was 193.927 ms. End-to-end p50 was 196.819 ms and p95/max was 216.803 ms. The 33 ms budget is applied to the pooled drag frames. The first trial's p95 was 33.375 ms.
+
+## T050 SC-04 recheck
+
+T050 rechecked the QA010 workload on Unity 6000.3.25f1, Iris Xe Vulkan and Xvfb 1280 × 800. The viewport was 1000 × 709 points at 28% zoom, with pan (46, 38) and Snap off. Each non-batch run verified 20 visible expanded scene cards, 300 visible object cards and 500 projected presentation links before recording three ten-second drags. Each run timed ten scene renames.
+
+| Run | Drag frames | Pooled drag p95 | Post-import reconcile p95 |
+| --- | ---: | ---: | ---: |
+| QA010 audit at `fd180a7` | 1,239 | 38.684 ms | 235.242 ms |
+| T050 baseline with background imports | 1,112 | 82.495 ms | 250.068 ms |
+| T050 baseline with warm cache | 1,472 | 28.629 ms | 247.459 ms |
+| T050 recheck 1 | 1,476 | **28.172 ms** | **157.263 ms** |
+| T050 recheck 2 | 1,502 | **26.266 ms** | **155.210 ms** |
+
+The baseline trace recorded 45 requests to repaint three edge meshes per drag frame. A scene rename also rebuilt the card tree and regenerated UI Toolkit render data. T050 reprojects links whose anchors changed, marks each affected mesh once, and retains compatible card elements when applying a new projection. The captured wall-clock frame time includes other Editor and display work. The two rechecks ran with profiling disabled and met both SC-04 limits. [Unity 6.3 UI Toolkit profiler markers](https://docs.unity.com/en-us/engine/6000.3/manual/uitoolkits/uielements/uie-test-ui/uie-profiler-markers)
 
 ## Player data and process memory
 
