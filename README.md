@@ -5,6 +5,8 @@ Import **Kitchen and Garden** from this package's **Samples** tab in Package Man
 
 See the [1.0.0-rc.2 release notes](Documentation~/Release-Candidate.md), [upgrade guide](Documentation~/Upgrade-Guide.md), and [changelog](CHANGELOG.md).
 
+For package verification, see [Run the Linux test player](Documentation~/Linux-Test-Player.md).
+
 ## Try the Adventure Canvas
 
 Use Unity 6.3 LTS or later. The primary development version is **6000.3.25f1**.
