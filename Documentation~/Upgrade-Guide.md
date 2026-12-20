@@ -17,3 +17,5 @@ An imported sample is already a set of project assets. Keep using its existing v
 ## Save slots and rollback
 
 On Linux, slots are stored in the player's Unity persistent data location under `AdventureFramework/<gameId>`. Preserve the player's Company Name and Product Name as well as its Game ID to keep using the same location. With the player closed, copy the save directory before testing an update. Keep the backup with the matching player and project revision if you need to return to the previous package. [Unity persistent data paths](https://docs.unity3d.com/6000.3/Documentation/ScriptReference/Application-persistentDataPath.html)
+
+For packages with dialogue support, the reader accepts schema 1 slots and the next save writes schema 2. Back up a schema 1 slot with the previous player before verifying the upgrade. [Dialogue progress and content migration](Dialogue.md#change-a-published-conversation)

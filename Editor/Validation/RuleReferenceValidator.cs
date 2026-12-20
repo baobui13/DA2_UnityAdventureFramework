@@ -9,7 +9,7 @@ namespace DA2.AdventureFramework.Editor
         internal static void Validate(ObjectRuleSet set, string owner, SceneId source, string bindingLocator,
             StateCatalog catalog, HashSet<string> objectIds,
             Dictionary<string, HashSet<string>> animationCues, IReadOnlyDictionary<string, AudioCue> audioCues,
-            ValidationReport report, IReadOnlyDictionary<string, DialogueDefinition> dialogues)
+            ValidationReport report, DialogueValidator dialogues)
         {
             string path = AssetDatabase.GetAssetPath(set);
             if (!string.Equals(owner, set.OwnerObjectId, StringComparison.OrdinalIgnoreCase) || !objectIds.Contains(owner))
@@ -65,16 +65,12 @@ namespace DA2.AdventureFramework.Editor
                     for (int index = 0; index < rule.Actions.Count; index++)
                     {
                         var action = rule.Actions[index];
-                        if (action == null || string.IsNullOrWhiteSpace(action.ActionId) || !actionIds.Add(action.ActionId) ||
-                            !ValidAction(action, owner, catalog, objectIds, index == rule.Actions.Count - 1, changesScene))
-                            InvalidOperand($"Action {action?.ActionId} has an invalid operand, type, quantity or position.");
+                        if (action == null || string.IsNullOrWhiteSpace(action.ActionId) || !actionIds.Add(action.ActionId))
+                            InvalidOperand($"Action {action?.ActionId} needs a unique ID.");
                         else if (action.Kind == ActionKind.StartDialogue)
-                        {
-                            if (action.Args.Operand == null || !dialogues.TryGetValue(action.Args.Operand, out var dialogue))
-                                InvalidOperand($"Dialogue '{action.Args.Operand}' must be assigned in Content Config.");
-                            else if (rule.Enabled)
-                                DialogueAuthoring.CheckOperands(dialogue, owner, catalog, objectIds, report);
-                        }
+                            dialogues.CheckStart(rule, action, index == rule.Actions.Count - 1, owner, path);
+                        else if (!ValidAction(action, owner, catalog, objectIds, index == rule.Actions.Count - 1, changesScene))
+                            InvalidOperand($"Action {action.ActionId} has an invalid operand, type, quantity or position.");
                         else if (action.Kind == ActionKind.PlayAnimation &&
                             (!animationCues.TryGetValue(Target(action.Args.Operand, owner), out var cues) ||
                                 !cues.Contains(action.Args.Text)))
@@ -115,7 +111,6 @@ namespace DA2.AdventureFramework.Editor
                 ActionKind.SetFlag => FlagMatches(catalog, args.Operand, args.Value),
                 ActionKind.SetObjectState => ObjectMatches(catalog, args.Operand, owner, args.ObjectState),
                 ActionKind.LoadScene => last && catalog.ContainsScene(args.Scene),
-                ActionKind.StartDialogue => last && !string.IsNullOrWhiteSpace(args.Operand),
                 ActionKind.ShowFeedback => !changesScene && !string.IsNullOrWhiteSpace(args.Text),
                 ActionKind.PlayAudio => (!changesScene || args.GlobalAfterTransition) && !string.IsNullOrWhiteSpace(args.Operand),
                 ActionKind.PlayAnimation => !changesScene && !string.IsNullOrWhiteSpace(args.Text) &&

@@ -1,67 +1,10 @@
 using System;
-using System.Collections.Generic;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine.UIElements;
 
 namespace DA2.AdventureFramework.Editor
 {
-    internal static class DialogueAuthoring
-    {
-        internal static Dictionary<string, DialogueDefinition> Check(ContentConfig config, ValidationReport report)
-        {
-            var definitions = new Dictionary<string, DialogueDefinition>(StringComparer.Ordinal);
-            if (!config)
-                return definitions;
-            foreach (var definition in config.Dialogues)
-            {
-                if (!definition)
-                {
-                    report.Error("DIALOGUE_DEFINITION_MISSING", "Dialogue", null, AssetDatabase.GetAssetPath(config),
-                        "Assign a Dialogue Definition or remove the empty reference.");
-                    continue;
-                }
-
-                var path = AssetDatabase.GetAssetPath(definition);
-                try
-                {
-                    var graph = new DialogueGraph(definition);
-                    if (!definitions.TryAdd(graph.Id, definition))
-                        report.Error("DIALOGUE_ID_DUPLICATE", "Dialogue", graph.Id, path, "Assign a unique dialogue ID.");
-                }
-                catch (ArgumentException error)
-                {
-                    string node = (error as DialogueGraphError)?.NodeId;
-                    report.Error("DIALOGUE_GRAPH_INVALID", "Dialogue", node ?? definition.DialogueId, Locator(path, node), error.Message);
-                }
-            }
-            return definitions;
-        }
-
-        internal static void CheckOperands(DialogueDefinition definition, string owner, StateCatalog catalog,
-            HashSet<string> objectIds, ValidationReport report)
-        {
-            var path = AssetDatabase.GetAssetPath(definition);
-            foreach (var node in definition.Nodes)
-            foreach (var choice in node.Choices)
-            {
-                foreach (var condition in choice.Conditions)
-                    if (!RuleReferenceValidator.ValidCondition(condition, owner, catalog))
-                        Error($"Condition '{condition?.ConditionId}' has an invalid operand, type or comparison.");
-
-                foreach (var effect in choice.Effects)
-                    if (!RuleReferenceValidator.ValidAction(effect, owner, catalog, objectIds, last: false, changesScene: false))
-                        Error($"Effect '{effect.ActionId}' has an invalid operand, type or quantity.");
-
-                void Error(string message) => report.Error("DIALOGUE_CHOICE_INVALID", "Dialogue", node.NodeId, Locator(path, node.NodeId),
-                    $"Node '{node.NodeId}', choice '{choice.ChoiceId}': {message}");
-            }
-        }
-
-        private static string Locator(string path, string node) => node == null ? path : path + " :: " + node;
-
-    }
-
     [CustomEditor(typeof(DialogueDefinition))]
     internal sealed class DialogueDefinitionInspector : UnityEditor.Editor
     {

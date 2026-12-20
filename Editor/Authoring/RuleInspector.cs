@@ -137,6 +137,7 @@ namespace DA2.AdventureFramework.Editor
                                     foreach (var definition in content.Dialogues)
                                         if (definition && definition.DialogueId == id)
                                         {
+                                            DialogueDefinitionInspector.OpenNode(definition, null);
                                             Selection.activeObject = definition;
                                             EditorGUIUtility.PingObject(definition);
                                             return;

@@ -151,8 +151,8 @@ namespace DA2.AdventureFramework.Editor
                 return report;
             }
 
-            var dialogues = DialogueAuthoring.Check(config, report);
-            var migrations = SaveCompatibilityValidator.Check(game, catalog, report, dialogues);
+            var dialogues = new DialogueValidator(config, catalog, objectIds, report);
+            var migrations = SaveCompatibilityValidator.Check(game, catalog, report, dialogues.Definitions);
             var audioCues = AudioValidation.Check(config ? config.Audio : null, scenes, report);
             foreach (var rule in rules)
                 RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], audioCues, report, dialogues);

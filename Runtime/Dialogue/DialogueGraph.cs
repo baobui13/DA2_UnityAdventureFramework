@@ -44,7 +44,7 @@ namespace DA2.AdventureFramework
             return graphs;
         }
 
-        internal DialogueGraph(DialogueDefinition definition)
+        internal DialogueGraph(DialogueDefinition definition, Action<string> reportUnreachable = null)
         {
             Id = definition.DialogueId;
             if (string.IsNullOrWhiteSpace(Id))
@@ -134,6 +134,11 @@ namespace DA2.AdventureFramework
                     foreach (var choice in node.Choices)
                         pending.Enqueue(choice.Next);
             }
+
+            if (reportUnreachable != null)
+                foreach (string id in nodes.Keys)
+                    if (!reachable.Contains(id))
+                        reportUnreachable(id);
         }
     }
 }

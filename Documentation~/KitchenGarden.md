@@ -51,3 +51,5 @@ See the [0.1.0 clean-install check](KitchenGarden-Quickstart-Proof.md) for the p
 The Caretaker uses `heardHint` to show a reminder after the first hint. Choosing the first hint also records `caretaker/hint-heard` in the slot. Saving returns **Busy** during dialogue. A successful load restores committed state and closes the conversation.
 
 Players with dialogue read schema 1 slots and start with empty dialogue progress. The next save writes schema 2. Older players reject schema 2. When renaming a shipped dialogue or progress ID, increase the Game Config's Content Version and add a mapping for each changed pair in a Content Migration asset. Each destination dialogue in a migration step can receive progress from one source dialogue.
+
+See [Extend NPC dialogue](Dialogue.md) for shared conversations, diagnosing assets, custom views, and published content changes.

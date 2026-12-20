@@ -14,7 +14,7 @@ using DA2.AdventureFramework.Editor.Tests.Spikes;
 
 namespace DA2.AdventureFramework.Editor.Tests
 {
-    public sealed class GameValidationTests
+    public sealed partial class GameValidationTests
     {
         private string folder;
         private GameConfig game;

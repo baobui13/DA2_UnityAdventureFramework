@@ -303,7 +303,7 @@ namespace DA2.AdventureFramework.Editor
         private static bool IsWritableCatalog(string path) =>
             IsRuntimeAssetPath(path) && path.StartsWith("Assets/", StringComparison.Ordinal);
 
-        private static bool IsRuntimeAssetPath(string path) =>
+        internal static bool IsRuntimeAssetPath(string path) =>
             !string.IsNullOrEmpty(path) &&
             !path.Split('/').Any(segment => segment.Equals("Editor", StringComparison.OrdinalIgnoreCase) ||
                 segment.Equals("StreamingAssets", StringComparison.OrdinalIgnoreCase));

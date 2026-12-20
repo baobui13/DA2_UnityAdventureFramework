@@ -12,6 +12,53 @@ namespace DA2.AdventureFramework.Runtime.Tests
     public sealed partial class KitchenGardenPuzzleTests
     {
         [UnityTest]
+        public IEnumerator FailedRestoreKeepsTheDialogueAndNewGameInvalidatesItsRequests()
+        {
+            if (!bootstrap.Catalog.Dialogues.Any(item => item.DialogueId == "caretaker"))
+                Assert.Ignore("Import and generate the Kitchen and Garden sample with Caretaker to run V26.");
+
+            string folder = UseIsolatedSlots();
+            try
+            {
+                yield return NewGame();
+                Assert.That(bootstrap.TrySave(1).Status, Is.EqualTo(SaveStatus.Saved));
+                yield return Click(FindObject("BrassKey"));
+                var caretaker = FindObject("Caretaker");
+                yield return Click(caretaker);
+                var view = bootstrap.Dialogue.View;
+                var snapshot = bootstrap.State.Snapshot;
+                long epoch = bootstrap.Session.Read().SceneEpoch;
+
+                Assert.That(bootstrap.TryLoad(2).Status, Is.EqualTo(SaveStatus.SlotEmpty));
+                Assert.That(bootstrap.Dialogue.View, Is.SameAs(view));
+                SaveResult? result = null;
+                bootstrap.LoadFinished += outcome => result = outcome;
+                coordinator.CheckReadiness = _ => false;
+                Assert.That(bootstrap.TryLoad(1).Status, Is.EqualTo(SaveStatus.Accepted));
+                Assert.That(bootstrap.Dialogue.TryChoose(view, "ask-hint"), Is.EqualTo(DialogueStatus.Busy));
+                yield return Until(() => result.HasValue);
+                Assert.That(result.Value.Status, Is.EqualTo(SaveStatus.SceneLoadFailed));
+                Assert.That(bootstrap.State.Snapshot, Is.SameAs(snapshot));
+                Assert.That(bootstrap.Session.Read().SceneEpoch, Is.EqualTo(epoch));
+                Assert.That(bootstrap.Dialogue.View.Node.NodeId, Is.EqualTo("greeting"));
+                Assert.That(bootstrap.TrySave(3).Status, Is.EqualTo(SaveStatus.Busy));
+
+                coordinator.CheckReadiness = null;
+                yield return NewGame();
+                Assert.That(bootstrap.Dialogue.View, Is.Null);
+                Assert.That(bootstrap.State.Snapshot.Quantity("brassKey"), Is.Zero);
+                yield return Click(FindObject("Caretaker"));
+                Assert.That(bootstrap.Dialogue.TryChoose(view, "ask-hint"), Is.EqualTo(DialogueStatus.Stale));
+                Assert.That(bootstrap.Dialogue.TryChoose(bootstrap.Dialogue.View, "goodbye"), Is.EqualTo(DialogueStatus.Ended));
+            }
+            finally
+            {
+                coordinator.CheckReadiness = null;
+                Directory.Delete(folder, recursive: true);
+            }
+        }
+
+        [UnityTest]
         public IEnumerator CaretakerHintCommitsOnceAndSurvivesBootstrapRestartAndV1Upgrade()
         {
             if (!bootstrap.Catalog.Dialogues.Any(item => item.DialogueId == "caretaker"))

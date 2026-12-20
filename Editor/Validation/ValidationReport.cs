@@ -10,6 +10,8 @@ namespace DA2.AdventureFramework.Editor
 {
     internal sealed class ValidationReport
     {
+        private const string DialogueAssetPrefix = "globalID=";
+        private static readonly string[] LocatorSeparator = { " :: " };
         private readonly List<AdventureDiagnostic> diagnostics = new();
         private readonly GameId gameId;
 
@@ -24,42 +26,57 @@ namespace DA2.AdventureFramework.Editor
         internal void Error(string code, string kind, string id, string locator, string message, string fix = null) =>
             Add(new AdventureDiagnostic(code, AdventureSeverity.Error, message, gameId, kind, id, locator, fix));
 
-        internal static bool CanLocate(AdventureDiagnostic diagnostic) =>
-            !string.IsNullOrEmpty(diagnostic.SourceLocator) &&
-            AssetDatabase.LoadMainAssetAtPath(AssetPath(diagnostic));
+        internal static bool CanLocate(AdventureDiagnostic diagnostic) => LocateAsset(diagnostic, out _, out _);
 
-        private static string AssetPath(AdventureDiagnostic diagnostic) =>
-            diagnostic.SourceLocator.Split(new[] { " :: " }, 2, StringSplitOptions.None)[0];
+        internal static string DialogueLocator(DialogueDefinition definition, string node = null)
+        {
+            string path = AssetDatabase.GetAssetPath(definition);
+            string locator = $"{path}{LocatorSeparator[0]}{DialogueAssetPrefix}{GlobalObjectId.GetGlobalObjectIdSlow(definition)}";
+            return node == null ? locator : $"{locator}{LocatorSeparator[0]}{node}";
+        }
+
+        private static UnityEngine.Object LocateAsset(AdventureDiagnostic diagnostic, out string path, out string detail)
+        {
+            path = detail = null;
+            if (string.IsNullOrEmpty(diagnostic.SourceLocator))
+                return null;
+
+            var parts = diagnostic.SourceLocator.Split(LocatorSeparator, 2, StringSplitOptions.None);
+            path = parts[0];
+            detail = parts.Length == 2 ? parts[1] : null;
+            if (diagnostic.SubjectKind != "Dialogue" || detail?.StartsWith(DialogueAssetPrefix, StringComparison.Ordinal) != true)
+                return AssetDatabase.LoadMainAssetAtPath(path);
+
+            var address = detail.Split(LocatorSeparator, 2, StringSplitOptions.None);
+            detail = address.Length == 2 ? address[1] : null;
+            return GlobalObjectId.TryParse(address[0].Substring(DialogueAssetPrefix.Length), out var id)
+                ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as DialogueDefinition : null;
+        }
 
         internal static bool OpenFix(AdventureDiagnostic diagnostic)
         {
-            var locator = diagnostic.SourceLocator;
-            if (string.IsNullOrEmpty(locator))
-                return false;
-
-            var parts = locator.Split(new[] { " :: " }, 2, StringSplitOptions.None);
-            var asset = AssetDatabase.LoadMainAssetAtPath(parts[0]);
+            var asset = LocateAsset(diagnostic, out string path, out string detail);
             if (!asset)
                 return false;
 
-            if (parts.Length == 2 && asset is DialogueDefinition dialogue)
-                DialogueDefinitionInspector.OpenNode(dialogue, parts[1]);
-            else if (parts.Length == 2 && asset is SceneAsset)
+            if (diagnostic.SubjectKind == "Dialogue" && asset is DialogueDefinition dialogue)
+                DialogueDefinitionInspector.OpenNode(dialogue, string.IsNullOrEmpty(detail) ? null : detail);
+            else if (detail != null && asset is SceneAsset)
             {
-                var scene = SceneManager.GetSceneByPath(parts[0]);
+                var scene = SceneManager.GetSceneByPath(path);
                 if (!SceneCatalog.IsLoadedScene(scene))
-                    scene = EditorSceneManager.OpenScene(parts[0], OpenSceneMode.Additive);
+                    scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
 
-                var target = FindTransform(scene.GetRootGameObjects().Select(root => root.transform), parts[1]);
+                var target = FindTransform(scene.GetRootGameObjects().Select(root => root.transform), detail);
                 if (target)
                     asset = target.gameObject;
             }
-            else if (parts.Length == 2 && asset is GameObject)
+            else if (detail != null && asset is GameObject)
             {
-                var stage = PrefabStageUtility.OpenPrefab(parts[0]);
+                var stage = PrefabStageUtility.OpenPrefab(path);
                 if (stage != null)
                 {
-                    var target = FindTransform(new[] { stage.prefabContentsRoot.transform }, parts[1]);
+                    var target = FindTransform(new[] { stage.prefabContentsRoot.transform }, detail);
                     if (target)
                         asset = target.gameObject;
                 }
