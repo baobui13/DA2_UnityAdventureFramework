@@ -45,13 +45,19 @@ namespace DA2.AdventureFramework.Editor
             path = parts[0];
             detail = parts.Length == 2 ? parts[1] : null;
             if (diagnostic.SubjectKind != "Dialogue" || detail?.StartsWith(DialogueAssetPrefix, StringComparison.Ordinal) != true)
-                return AssetDatabase.LoadMainAssetAtPath(path);
+                return IsAssetDatabasePath(path) ? AssetDatabase.LoadMainAssetAtPath(path) : null;
 
             var address = detail.Split(LocatorSeparator, 2, StringSplitOptions.None);
             detail = address.Length == 2 ? address[1] : null;
             return GlobalObjectId.TryParse(address[0].Substring(DialogueAssetPrefix.Length), out var id)
                 ? GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) as DialogueDefinition : null;
         }
+
+        private static bool IsAssetDatabasePath(string path) =>
+            (path.StartsWith("Assets/", StringComparison.OrdinalIgnoreCase) ||
+                path.StartsWith("Packages/", StringComparison.OrdinalIgnoreCase)) &&
+            !path.Contains('\\') && !path.Any(char.IsControl) &&
+            !path.Split('/').Any(segment => string.IsNullOrWhiteSpace(segment) || segment == "." || segment == "..");
 
         internal static bool OpenFix(AdventureDiagnostic diagnostic)
         {

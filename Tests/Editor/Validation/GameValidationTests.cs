@@ -649,7 +649,19 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(GameCatalogCompiler.Generate(game).Diagnostics.Single().Code, Is.EqualTo("SCENE_DIRTY"));
             Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
             EditorSceneManager.CloseScene(kitchen, true);
-            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single().Code, Is.EqualTo("CATALOG_STALE"));
+            var stale = GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Single();
+            Assert.That(stale.Code, Is.EqualTo("CATALOG_STALE"));
+            Assert.That(ValidationReport.CanLocate(stale), Is.True);
+            var selection = Selection.objects;
+            try
+            {
+                Assert.That(ValidationReport.OpenFix(stale), Is.True);
+                Assert.That(AssetDatabase.GetAssetPath(Selection.activeObject), Is.EqualTo(stale.SourceLocator));
+            }
+            finally
+            {
+                Selection.objects = selection;
+            }
             AssertValid(GameCatalogCompiler.Generate(game));
             AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
         }
