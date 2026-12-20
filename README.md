@@ -1,7 +1,9 @@
 # DA2_UnityAdventureFramework
-A modular Unity plugin for building point-and-click adventure games with visual tools for interactions, dialogue, inventory, animation, audio, and persistent game state — with full support for custom C# extensions.
+A Unity package for building point-and-click adventure games with visual authoring, interaction rules, inventory, animation, audio, and persistent game state.
 
 Import **Kitchen and Garden** from this package's **Samples** tab in Package Manager to play the demo, inspect its Canvas, or build a Linux player. [Install and run the sample](Documentation~/KitchenGarden.md).
+
+See the [1.0.0-rc.2 release notes](Documentation~/Release-Candidate.md), [upgrade guide](Documentation~/Upgrade-Guide.md), and [changelog](CHANGELOG.md).
 
 ## Try the Adventure Canvas
 
@@ -40,4 +42,5 @@ The expanded frame follows its Scene Node and fits its child nodes. Drag or resi
 
 1. Select a registered Object in the Canvas and choose **Create Object Rules…**. Add rules under **Click** or **UseItem**, then configure conditions and actions in evaluation order.
 2. To set a scene or object reference, drag the action's port to a registered destination. You can also choose **Choose on Canvas** and use **Gameplay Link → Connect Here** from the destination's context menu. Removing a gameplay edge clears the reference in the owning rule.
-3. At runtime, configure the active `AdventureBootstrap` with a `StateCatalog` and optionally a `UIDocument` for the inventory HUD. Bind the active gameplay scene's camera and `SceneObjectRegistry`. For a pending scene transition, bind and activate the destination registry before calling `CompleteInteractionTransition` with `prepared: true`. Pass `prepared: false` to cancel the plan when preparation fails.
+3. Save the authoring assets and select the Game Config in **Window > Adventure Framework > Validate Game**. Click **Generate Game Catalog** to bind the runtime data to Bootstrap, then click **Preview** to play the entry scene.
+4. To build a Linux player, put Bootstrap first and enable every registered scene in the effective Scene List. Click **Build Adventure Player** in **Validate Game**. [Sample build instructions](Documentation~/KitchenGarden.md)

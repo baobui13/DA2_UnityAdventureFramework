@@ -1,9 +1,9 @@
 {
   "name": "com.da2.adventure-framework",
   "displayName": "Adventure Framework",
-  "version": "0.1.0",
+  "version": "1.0.0-rc.2",
   "unity": "6000.3",
-  "description": "Editor tools for authoring point-and-click adventure games.",
+  "description": "Author, preview, and build point-and-click adventure games in Unity.",
   "dependencies": {
     "com.unity.inputsystem": "1.20.0",
     "com.unity.nuget.newtonsoft-json": "3.2.2"
