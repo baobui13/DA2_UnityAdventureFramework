@@ -45,6 +45,18 @@ T050 rechecked the QA010 workload on Unity 6000.3.25f1, Iris Xe Vulkan and Xvfb 
 
 The baseline trace recorded 45 requests to repaint three edge meshes per drag frame. A scene rename also rebuilt the card tree and regenerated UI Toolkit render data. T050 reprojects links whose anchors changed, marks each affected mesh once, and retains compatible card elements when applying a new projection. The captured wall-clock frame time includes other Editor and display work. The two rechecks ran with profiling disabled and met both SC-04 limits. [Unity 6.3 UI Toolkit profiler markers](https://docs.unity.com/en-us/engine/6000.3/manual/uitoolkits/uielements/uie-test-ui/uie-profiler-markers)
 
+### Review after the canceled resize fix
+
+Canceling a child resize now restores the parent frame bounds captured at the start of the gesture. The regression test moves the group, starts a child resize before the next projection, and checks the edge endpoints after canceling.
+
+| Review run | Drag frames | Pooled drag p95 | Post-import reconcile p95 |
+| --- | ---: | ---: | ---: |
+| 1 | 1,469 | 29.126 ms | 267.732 ms |
+| 2 | 1,423 | 27.675 ms | 206.902 ms |
+| 3 | 1,660 | 25.858 ms | 171.584 ms |
+
+Run 1 exceeded the 250 ms reconcile limit on one of ten renames. Runs 2 and 3 met both SC-04 limits on the same code and workload. All three runs completed in non-batch mode with profiling disabled.
+
 ## Player data and process memory
 
 The StandaloneLinux64 player ran Kitchen and Garden at 1080 × 720 under Xvfb with Mesa llvmpipe. The smoke test drove real mouse events, completed five Kitchen/Garden round trips, and verified save restoration after restart. The sampler read Linux process RSS and PSS from `/proc` at approximately 25 ms intervals during idle, scene handoff and slot loading. Peaks are the highest observed samples.

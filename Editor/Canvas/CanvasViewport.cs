@@ -105,7 +105,7 @@ namespace DA2.AdventureFramework.Editor
         private readonly HashSet<Card> resizedFrames = new();
         private IReadOnlyList<CanvasEdge> edges = Array.Empty<CanvasEdge>();
         private Action<string> toggleScene;
-        private (Card card, Rect layout)[] moving = Array.Empty<(Card, Rect)>();
+        private (Card card, Rect layout, Rect parentLayout)[] moving = Array.Empty<(Card, Rect, Rect)>();
         private CanvasLayoutChange[] preview = Array.Empty<CanvasLayoutChange>();
         private string primary;
         private string selectedEdge;
@@ -532,10 +532,10 @@ namespace DA2.AdventureFramework.Editor
             }
 
             Begin(evt, resize ? Gesture.Resize : Gesture.Move);
-            moving = resize ? new[] { (card, card.Display) }
+            moving = resize ? new[] { (card, card.Display, card.Parent?.Display ?? default) }
                 : cards.Values.Where(item => selection.Contains(item.Node.ViewKey) && item.Node.CanEditLayout
                     && (item.Parent == null || !selection.Contains(item.Parent.Node.ViewKey)))
-                    .Select(item => (item, item.Display)).ToArray();
+                    .Select(item => (item, item.Display, item.Parent?.Display ?? default)).ToArray();
         }
 
         private void Begin(PointerDownEvent evt, Gesture kind)
@@ -584,7 +584,7 @@ namespace DA2.AdventureFramework.Editor
             bool geometryChanged = false;
             for (int i = 0; i < moving.Length; i++)
             {
-                var (card, initial) = moving[i];
+                var (card, initial, _) = moving[i];
                 var display = initial;
                 if (gesture == Gesture.Resize)
                 {
@@ -701,24 +701,23 @@ namespace DA2.AdventureFramework.Editor
             preview = Array.Empty<CanvasLayoutChange>();
             resizedFrames.Clear();
             var previous = moving;
-            moving = Array.Empty<(Card, Rect)>();
+            moving = Array.Empty<(Card, Rect, Rect)>();
             if (commit && changes.Length > 0)
             {
                 if (kind == Gesture.Move)
-                    foreach (var (card, _) in previous)
+                    foreach (var (card, _, _) in previous)
                         ApplyLayout(card, card.Display);
                 LayoutCommitted?.Invoke(changes);
             }
             else if (previous.Length > 0)
             {
-                foreach (var (card, layout) in previous)
-                    ApplyLayout(card, layout);
-                foreach (var frame in previous.Select(edit => edit.card.Parent).Where(parent => parent != null).Distinct())
+                foreach (var (card, layout, parentLayout) in previous)
                 {
-                    var restored = frame.Minimum;
-                    restored.size = Vector2.Max(restored.size, ((SceneNode)frame.Node).ExpandedSize);
-                    ApplyLayout(frame, restored);
+                    ApplyLayout(card, layout);
+                    if (card.Parent != null && resizedFrames.Add(card.Parent))
+                        ApplyLayout(card.Parent, parentLayout);
                 }
+                resizedFrames.Clear();
                 UpdatePreviewEdges();
             }
         }

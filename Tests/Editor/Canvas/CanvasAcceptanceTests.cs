@@ -310,11 +310,7 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             VisualElement Card(ICanvasNode node) => viewport.Query<VisualElement>(name: "node-title").ToList()
                 .Single(title => title.parent.parent.userData == node).parent.parent;
 
-            viewport.LayoutCommitted += changes =>
-            {
-                workspace.CommitLayouts(changes);
-                Project();
-            };
+            viewport.LayoutCommitted += changes => workspace.CommitLayouts(changes);
             var internalBefore = Visual(inside);
             var externalBefore = Visual(outside);
             var stationaryBefore = Visual(stationary);
@@ -337,15 +333,8 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             Assert.That(kitchen.Layout, Is.EqualTo(original));
             Send(viewport, EventType.MouseUp, start + delta);
             Assert.That(workspace.Find(Kitchen).Layout.position, Is.EqualTo(original.position + delta));
-            Undo.PerformUndo();
-            Project();
-            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original));
-            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From));
-            Undo.PerformRedo();
-            Project();
-            Assert.That(workspace.Find(Kitchen).Layout.position, Is.EqualTo(original.position + delta));
-            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From + delta));
 
+            // A new gesture can begin while the view still holds the previous projection.
             var grip = Card(door).Q("node-resize");
             start = grip.worldBound.center;
             var afterMove = Visual(outside);
@@ -356,6 +345,14 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             viewport.CancelGesture();
             Assert.That(Visual(outside).From, Is.EqualTo(afterMove.From));
             Assert.That(workspace.ObjectLayouts.Last().Layout.size, Is.EqualTo(new Vector2(160, 80)));
+            Undo.PerformUndo();
+            Project();
+            Assert.That(workspace.Find(Kitchen).Layout, Is.EqualTo(original));
+            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From));
+            Undo.PerformRedo();
+            Project();
+            Assert.That(workspace.Find(Kitchen).Layout.position, Is.EqualTo(original.position + delta));
+            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From + delta));
         }
 
         [UnityTest, Explicit("Run this graphics case in its own Editor invocation.")]
