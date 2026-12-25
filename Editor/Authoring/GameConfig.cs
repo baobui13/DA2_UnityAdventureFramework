@@ -32,10 +32,12 @@ namespace DA2.AdventureFramework.Editor
         public int ContentVersion => contentVersion;
         public IReadOnlyList<ContentMigrationReference> MigrationRefs => migrationRefs.AsReadOnly();
 
-        internal void Initialize(string title)
+        internal void Initialize(string title, Setup2DMode devices = Setup2DMode.Legacy, SetupUIMode ui = SetupUIMode.Legacy)
         {
             gameId = GameId.New();
             displayName = title;
+            setup2D = devices;
+            setupUI = ui;
         }
 
         internal void AssignBootstrap(SceneAsset scene) => bootstrapScene = scene;

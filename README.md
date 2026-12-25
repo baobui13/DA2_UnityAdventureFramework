@@ -7,6 +7,15 @@ See the [1.0.0-rc.3 release notes](Documentation~/Release-Candidate.md), [upgrad
 
 For package verification, see [Run the Linux test player](Documentation~/Linux-Test-Player.md).
 
+## Preview a blank game
+
+In **Window > Adventure Framework > Game Setup**, enter a name and select **Create Adventure Game**. The defaults add an orthographic camera and an AudioListener under the inactive Gameplay root. **Default UI** creates a local panel and theme for the New Game menu. No sample import is required.
+
+- With **Self-managed**, Preview starts Entry automatically. Provide your own interface.
+- If you clear **Add 2D Camera & Listener**, select **Open Entry**. Add an active child under Gameplay with one enabled Camera and one enabled AudioListener. Leave Gameplay inactive and save the scene before generating the catalog.
+
+Save your edits. Select **Open Validate Game** and check the Game Config field. Choose **Generate Game Catalog**, then **Preview**. With Default UI, press **New Game** to enter the empty scene.
+
 ## Try the Adventure Canvas
 
 Use Unity 6.3 LTS or later. The primary development version is **6000.3.25f1**.

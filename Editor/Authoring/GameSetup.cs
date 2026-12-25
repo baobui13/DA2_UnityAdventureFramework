@@ -17,8 +17,17 @@ namespace DA2.AdventureFramework.Editor
         internal static CommandResult<GameConfig> Create(string parent, string name, Action beforeBootstrap = null) =>
             CreateChecked(parent, name, true, beforeBootstrap: beforeBootstrap);
 
+        internal static CommandResult<GameConfig> CreateBlank(string parent, string name, Setup2DMode devices, SetupUIMode ui)
+        {
+            if (devices is not (Setup2DMode.Minimal or Setup2DMode.Manual) ||
+                ui is not (SetupUIMode.Default or SetupUIMode.SelfManaged))
+                return Reject(null, parent, "INVALID_GAME_SETUP", "Choose the 2D and UI options for the new game.");
+            return CreateChecked(parent, name, true, devices: devices, ui: ui);
+        }
+
         internal static CommandResult<GameConfig> CreateChecked(string parent, string name, bool confirmed,
-            Action<string> beforeWrite = null, Action beforeBootstrap = null)
+            Action<string> beforeWrite = null, Action beforeBootstrap = null,
+            Setup2DMode devices = Setup2DMode.Legacy, SetupUIMode ui = SetupUIMode.Legacy)
         {
             if (!confirmed)
                 return new(CommandStatus.Cancelled, revision: revision);
@@ -51,7 +60,7 @@ namespace DA2.AdventureFramework.Editor
                 step = "Create GameConfig";
                 beforeWrite?.Invoke(step);
                 config = ScriptableObject.CreateInstance<GameConfig>();
-                config.Initialize(name);
+                config.Initialize(name, devices, ui);
                 CreateAsset(config, $"{folder}/GameConfig.asset", changes);
                 return Complete(config, folder, changes, beforeBootstrap);
             }
@@ -155,15 +164,18 @@ namespace DA2.AdventureFramework.Editor
                         return Blocked(path, $"An unlinked asset already exists at {path}.");
                 }
 
-                step = "Create bootstrap scene";
                 if (!game.BootstrapScene)
                 {
-                    beforeBootstrap?.Invoke();
-                    SaveScene(bootstrapPath, () =>
+                    string panelPath = null;
+                    if (game.SetupUI == SetupUIMode.Default)
                     {
-                        var root = new GameObject("Adventure Bootstrap", typeof(AdventureBootstrap), typeof(AudioSource));
-                        root.GetComponent<AudioSource>().playOnAwake = false;
-                    }, changes);
+                        step = "Create default UI";
+                        EnsureFolder(folder, "UI", changes);
+                        panelPath = BootstrapSetup.CreatePanel(folder + "/UI", changes);
+                    }
+                    step = "Create bootstrap scene";
+                    beforeBootstrap?.Invoke();
+                    SaveScene(bootstrapPath, () => BootstrapSetup.Populate(panelPath), changes);
                     game = ReloadConfig();
                     game.AssignBootstrap(AssetDatabase.LoadAssetAtPath<SceneAsset>(bootstrapPath));
                     Save(game);
@@ -174,13 +186,8 @@ namespace DA2.AdventureFramework.Editor
                 {
                     EnsureFolder(folder, "Scenes", changes);
                     var id = SceneId.New();
-                    SaveScene(templatePath, () =>
-                    {
-                        var root = new GameObject("Gameplay");
-                        root.SetActive(false);
-                        var entry = new GameObject("Adventure Scene Entry").AddComponent<AdventureSceneEntry>();
-                        entry.InitializeTemplate(id, root);
-                    }, changes);
+                    var devices = game.Setup2D;
+                    SaveScene(templatePath, () => EntrySetup.Populate(id, devices), changes);
                     string guid = AssetDatabase.AssetPathToGUID(templatePath, AssetPathToGUIDOptions.OnlyExistingAssets);
                     if (string.IsNullOrEmpty(guid))
                         throw new InvalidOperationException($"Unity did not assign a GUID for {templatePath}.");
@@ -227,7 +234,7 @@ namespace DA2.AdventureFramework.Editor
             game.BootstrapScene && game.ContentConfig && game.ContentVersion > 0 &&
             !string.IsNullOrEmpty(ResolveEntry(game)) && workspace && SceneCatalog.IsValidFolder(workspace.Folder);
 
-        private static string ResolveEntry(GameConfig game)
+        internal static string ResolveEntry(GameConfig game)
         {
             if (!game.EntrySceneId.IsValid || game.Scenes.Any(scene => scene == null || !scene.SceneId.IsValid ||
                 string.IsNullOrEmpty(scene.UnityGuid)) ||
@@ -275,7 +282,7 @@ namespace DA2.AdventureFramework.Editor
 
         private static bool CanUseFolder(string path) => !Exists(path) || IsWritableFolder(path);
 
-        private static void EnsureAvailable(string path)
+        internal static void EnsureAvailable(string path)
         {
             if (Exists(path))
                 throw new InvalidOperationException($"An unlinked asset already exists at {path}.");
@@ -300,7 +307,7 @@ namespace DA2.AdventureFramework.Editor
                 throw new InvalidOperationException($"Unity could not create {path}.");
         }
 
-        private static void CreateAsset(UnityEngine.Object asset, string path, List<string> changes)
+        internal static void CreateAsset(UnityEngine.Object asset, string path, List<string> changes)
         {
             EnsureAvailable(path);
             AssetDatabase.CreateAsset(asset, path);

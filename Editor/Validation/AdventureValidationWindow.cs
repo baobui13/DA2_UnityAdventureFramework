@@ -13,10 +13,12 @@ namespace DA2.AdventureFramework.Editor
         private ObjectField gameField;
 
         [MenuItem("Window/Adventure Framework/Validate Game")]
-        private static void Open()
+        private static void Open() => OpenFor(Selection.activeObject as GameConfig);
+
+        internal static void OpenFor(GameConfig selected)
         {
             var window = GetWindow<AdventureValidationWindow>("Game Validation");
-            if (Selection.activeObject is GameConfig selected)
+            if (selected)
             {
                 window.game = selected;
                 if (window.gameField != null)
