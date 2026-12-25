@@ -1,5 +1,4 @@
 using System;
-using System.IO;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -23,18 +22,18 @@ namespace DA2.AdventureFramework.Editor.Tests.Validation
         public void TearDown() => AssetDatabase.DeleteAsset(parent);
 
         [Test]
-        public void MissingCatalogDoesNotInvalidateEntry()
+        public void IncompleteConfigDoesNotScanMissingScenesOrVerifyCatalog()
         {
-            var game = KitchenGardenFixture.Create(parent);
-            var workspace = UnityEngine.ScriptableObject.CreateInstance<CanvasWorkspace>();
-            workspace.Initialize(game, parent);
-            AssetDatabase.CreateAsset(workspace, parent + "/Workspace.asset");
+            var game = UnityEngine.ScriptableObject.CreateInstance<GameConfig>();
+            game.Initialize("Incomplete");
+            AssetDatabase.CreateAsset(game, parent + "/Incomplete.asset");
             int previews = EditorSceneManager.previewSceneCount;
             var report = SetupReport.Check(game);
             Assert.That(EditorSceneManager.previewSceneCount, Is.EqualTo(previews));
-            Assert.That(report.Source, Is.EqualTo(SetupReport.State.Pass), report.Details);
-            Assert.That(report.UI, Is.EqualTo(SetupReport.State.Pass));
-            Assert.That(report.Catalog, Is.EqualTo(SetupReport.State.Error));
+            Assert.That(report.Structure, Is.EqualTo(SetupReport.State.Error));
+            Assert.That(report.Source, Is.EqualTo(SetupReport.State.Error));
+            Assert.That(report.UI, Is.EqualTo(SetupReport.State.Error));
+            Assert.That(report.Catalog, Is.EqualTo(SetupReport.State.Unchecked));
         }
     }
 }

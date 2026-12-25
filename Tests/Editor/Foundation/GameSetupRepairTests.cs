@@ -143,6 +143,12 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
         {
             var game = GameSetup.CreateBlank(parent, "Blank", Setup2DMode.Minimal, SetupUIMode.Default).Value;
             var path = GameSetup.ResolveEntry(game);
+            int previews = EditorSceneManager.previewSceneCount;
+            var report = SetupReport.Check(game);
+            Assert.That(EditorSceneManager.previewSceneCount, Is.EqualTo(previews));
+            Assert.That(report.Source, Is.EqualTo(SetupReport.State.Pass), report.Details);
+            Assert.That(report.UI, Is.EqualTo(SetupReport.State.Pass));
+            Assert.That(report.Catalog, Is.EqualTo(SetupReport.State.Error));
             var snapshot = File.ReadAllBytes(path);
             for (int attempt = 0; attempt < 2; attempt++)
             {
