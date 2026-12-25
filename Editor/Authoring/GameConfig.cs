@@ -5,8 +5,13 @@ using UnityEngine;
 
 namespace DA2.AdventureFramework.Editor
 {
+    internal enum Setup2DMode { Legacy = 0, Manual = 1, Minimal = 2 }
+    internal enum SetupUIMode { Legacy = 0, SelfManaged = 1, Default = 2 }
+
     internal sealed class GameConfig : ScriptableObject
     {
+        [SerializeField] private Setup2DMode setup2D;
+        [SerializeField] private SetupUIMode setupUI;
         [SerializeField] private GameId gameId;
         [SerializeField] private SceneId entrySceneId;
         [SerializeField] private List<SceneRegistration> scenes = new();
@@ -16,6 +21,8 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private int contentVersion = 1;
         [SerializeField] private List<ContentMigrationReference> migrationRefs = new();
 
+        public Setup2DMode Setup2D => setup2D;
+        public SetupUIMode SetupUI => setupUI;
         public GameId GameId => gameId;
         public SceneId EntrySceneId => entrySceneId;
         public IReadOnlyList<SceneRegistration> Scenes => scenes.AsReadOnly();

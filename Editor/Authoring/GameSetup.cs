@@ -14,29 +14,42 @@ namespace DA2.AdventureFramework.Editor
         private static readonly char[] InvalidNameCharacters = "<>:\\|?*\"/".ToCharArray();
         private static int revision;
 
-        internal static CommandResult<GameConfig> Create(string parent, string name, Action beforeBootstrap = null)
+        internal static CommandResult<GameConfig> Create(string parent, string name, Action beforeBootstrap = null) =>
+            CreateChecked(parent, name, true, beforeBootstrap: beforeBootstrap);
+
+        internal static CommandResult<GameConfig> CreateChecked(string parent, string name, bool confirmed,
+            Action<string> beforeWrite = null, Action beforeBootstrap = null)
         {
+            if (!confirmed)
+                return new(CommandStatus.Cancelled, revision: revision);
+
             name = name?.Trim();
             if (string.IsNullOrEmpty(name) || name.StartsWith(".") || name.EndsWith(".") ||
                 name.IndexOfAny(InvalidNameCharacters) >= 0 || name.Any(char.IsControl))
                 return Reject(null, parent, "INVALID_GAME_NAME", "Enter a valid game folder name.");
-            if (!SceneCatalog.IsValidFolder(parent) || !IsRuntimeFolder($"{parent}/{name}"))
-                return Reject(null, parent, "INVALID_GAME_FOLDER", "Choose a game folder under Assets outside Editor and StreamingAssets.");
 
+            if (string.IsNullOrWhiteSpace(parent))
+                parent = "Assets";
             string folder = $"{parent}/{name}";
-            var blocked = CheckEditMode(null, folder);
-            if (blocked != null)
-                return blocked;
-            if (Exists(folder))
-                return Reject(null, folder, "GAME_PATH_IN_USE", "The game folder already exists. Choose another name or open its GameConfig.");
-
             var changes = new List<string>();
             GameConfig config = null;
-            string step = "Create game folder";
+            string step = "Check game folder";
             try
             {
+                var blocked = CheckEditMode(null, folder);
+                if (blocked != null)
+                    return blocked;
+                if (!IsRuntimeFolder(folder) || !IsWritableFolder(parent))
+                    return Reject(null, parent, "INVALID_GAME_FOLDER",
+                        "Choose a writable folder under Assets outside Editor and StreamingAssets.");
+                if (Exists(folder))
+                    return Reject(null, folder, "GAME_PATH_IN_USE", "The game folder already exists. Choose another name or open its GameConfig.");
+
+                step = "Create game folder";
+                beforeWrite?.Invoke(step);
                 CreateFolder(parent, name, changes);
                 step = "Create GameConfig";
+                beforeWrite?.Invoke(step);
                 config = ScriptableObject.CreateInstance<GameConfig>();
                 config.Initialize(name);
                 CreateAsset(config, $"{folder}/GameConfig.asset", changes);
@@ -44,6 +57,11 @@ namespace DA2.AdventureFramework.Editor
             }
             catch (Exception ex)
             {
+                if (config && !AssetDatabase.Contains(config))
+                {
+                    UnityEngine.Object.DestroyImmediate(config);
+                    config = null;
+                }
                 return Failure(config, folder, step, ex, changes);
             }
         }
@@ -71,9 +89,23 @@ namespace DA2.AdventureFramework.Editor
             if (blocked != null)
                 return blocked;
             string folder = Path.GetDirectoryName(path).Replace('\\', '/');
-            if (!IsRuntimeFolder(folder))
-                return Reject(game, path, "INVALID_GAME_FOLDER", "Move GameConfig outside Editor and StreamingAssets before repair.");
-            return Complete(game, folder, new List<string>(), null);
+            if (!Enum.IsDefined(typeof(Setup2DMode), game.Setup2D) || !Enum.IsDefined(typeof(SetupUIMode), game.SetupUI))
+                return Reject(game, path, "INVALID_GAME_SETUP", "Unknown setup mode. Check the GameConfig version.");
+            var changes = new List<string>();
+            try
+            {
+                if (!IsRuntimeFolder(folder) || !IsWritableFolder(folder))
+                    return Reject(game, path, "INVALID_GAME_FOLDER",
+                        "Use a writable GameConfig folder outside Editor and StreamingAssets before repair.");
+                if (!File.Exists(path) || EditorUtility.IsDirty(game) || !AssetDatabase.IsOpenForEdit(game) ||
+                    (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0)
+                    return Reject(game, path, "GAME_CONFIG_LOCKED", "Save GameConfig and make it writable before repair.");
+            }
+            catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
+            {
+                return Failure(game, path, "Check game folder", ex, changes);
+            }
+            return Complete(game, folder, changes, null);
         }
 
         private static CommandResult<GameConfig> Complete(GameConfig game, string folder, List<string> changes,
@@ -259,6 +291,7 @@ namespace DA2.AdventureFramework.Editor
                 .Any(index => string.IsNullOrEmpty(SceneManager.GetSceneAt(index).path)))
                 throw new InvalidOperationException("Save the open Untitled scene before continuing.");
 
+            var selection = Selection.objects;
             Scene created = EditorSceneManager.NewScene(NewSceneSetup.EmptyScene,
                 replaceUntitled ? NewSceneMode.Single : NewSceneMode.Additive);
             try
@@ -286,6 +319,8 @@ namespace DA2.AdventureFramework.Editor
                         SceneManager.SetActiveScene(previous);
                     EditorSceneManager.CloseScene(created, true);
                 }
+                if (!selection.SequenceEqual(Selection.objects))
+                    Selection.objects = selection;
             }
         }
 
@@ -295,10 +330,42 @@ namespace DA2.AdventureFramework.Editor
             AssetDatabase.SaveAssetIfDirty(game);
         }
 
-        private static CommandResult<GameConfig> CheckEditMode(GameConfig game, string path) =>
-            EditorApplication.isPlayingOrWillChangePlaymode || PrefabStageUtility.GetCurrentPrefabStage() != null
-                ? Reject(game, path, "GAME_SETUP_UNAVAILABLE", "Run game setup in Edit Mode outside Prefab Mode.")
-                : null;
+        private static bool IsWritableFolder(string folder)
+        {
+            // Check every segment before asking Unity to resolve a potentially aliased path.
+            var parts = folder.Split('/');
+            if (parts[0] != "Assets" || parts.Any(part => string.IsNullOrEmpty(part) ||
+                part == "." || part == ".." || part.IndexOfAny(InvalidNameCharacters) >= 0))
+                return false;
+
+            string current = "";
+            foreach (string part in parts)
+            {
+                current = Path.Combine(current, part);
+                if (!Directory.Exists(current) || File.GetAttributes(current).HasFlag(FileAttributes.ReparsePoint))
+                    return false;
+            }
+            return !File.GetAttributes(folder).HasFlag(FileAttributes.ReadOnly) &&
+                SceneCatalog.IsValidFolder(folder) && (folder == "Assets" ||
+                AssetDatabase.GUIDToAssetPath(AssetDatabase.AssetPathToGUID(folder)) == folder &&
+                AssetDatabase.IsOpenForEdit(folder));
+        }
+
+        private static CommandResult<GameConfig> CheckEditMode(GameConfig game, string path)
+        {
+            if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage() != null)
+                return Reject(game, path, "GAME_SETUP_UNAVAILABLE",
+                    "Wait for import and compilation to finish and run setup in Edit Mode outside Prefab Mode.");
+
+            for (int i = 0; i < SceneManager.sceneCount; i++)
+            {
+                Scene scene = SceneManager.GetSceneAt(i);
+                if (string.IsNullOrEmpty(scene.path) && (scene.isDirty || SceneManager.sceneCount != 1))
+                    return Reject(game, path, "GAME_SETUP_UNSAVED_SCENE", "Save the open Untitled scene before continuing.");
+            }
+            return null;
+        }
 
         private static CommandResult<GameConfig> Reject(GameConfig game, string path, string code, string message) =>
             new(CommandStatus.Rejected, game, revision, diagnostic: Diagnostic(game, path, code, message));
@@ -307,7 +374,8 @@ namespace DA2.AdventureFramework.Editor
             List<string> changes)
         {
             bool wrote = changes.Count > 0;
-            string fix = game && AssetDatabase.Contains(game) ? "Repair Setup" : null;
+            string fix = !wrote ? "Check the destination and retry." :
+                game && AssetDatabase.Contains(game) ? "Repair Setup" : "Inspect the game folder before retrying.";
             return new(wrote ? CommandStatus.PartialSuccess : CommandStatus.Failed, game,
                 wrote ? ++revision : revision, step, Diagnostic(game, path, "GAME_SETUP_FAILED", error.Message, fix), changes);
         }
