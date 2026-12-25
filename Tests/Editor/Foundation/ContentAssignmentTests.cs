@@ -101,6 +101,9 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
                 AssetDatabase.CreateAsset(game, folder + "/" + i + ".asset");
             }
             var path = folder + "/Shared.asset";
+            var staleOwners = new ContentAssignment(content, "audio", initialOwners: new[] { folder + "/0.asset" });
+            Assert.AreEqual(CommandStatus.Rejected, staleOwners.Create(path).Status);
+            Assert.IsFalse(System.IO.File.Exists(path));
             Assert.AreEqual(CommandStatus.Cancelled, new ContentAssignment(content, "audio").Create(path).Status);
             bool selected = true;
             var stale = new ContentAssignment(content, "audio", current: () => selected, confirm: games =>

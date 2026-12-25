@@ -11,7 +11,7 @@ namespace DA2.AdventureFramework.Editor
     {
         public override VisualElement CreateInspectorGUI() => Fields((ContentConfig)target, () => target);
 
-        internal static VisualElement Fields(ContentConfig content, Func<bool> current)
+        internal static VisualElement Fields(ContentConfig content, Func<bool> current, string[] initialOwners = null)
         {
             var root = new VisualElement();
             var rows = new VisualElement();
@@ -33,7 +33,9 @@ namespace DA2.AdventureFramework.Editor
                 var data = new SerializedObject(content);
                 bool Confirm(string[] games) => EditorUtility.DisplayDialog("Shared ContentConfig",
                     string.Join("\n", games), "Assign", "Cancel");
-                var snapshot = new ContentAssignment(content, "audio", current: current, confirm: Confirm);
+                var snapshot = new ContentAssignment(content, "audio", current: current, confirm: Confirm,
+                    initialOwners: initialOwners);
+                initialOwners = null;
                 Row("stateDefinitions", typeof(StateDefinitionsAsset), "StateDefinitions");
                 Row("audio", typeof(AudioLibrary), "AudioLibrary");
                 for (int i = 0; i < content.Dialogues.Count; i++)

@@ -22,7 +22,7 @@ namespace DA2.AdventureFramework.Editor
         private bool used;
 
         internal ContentAssignment(ContentConfig content, string field, int index = -1,
-            Func<bool> current = null, Func<string[], bool> confirm = null)
+            Func<bool> current = null, Func<string[], bool> confirm = null, string[] initialOwners = null)
         {
             this.content = content;
             this.field = field;
@@ -32,7 +32,8 @@ namespace DA2.AdventureFramework.Editor
             path = AssetDatabase.GetAssetPath(content);
             guid = AssetDatabase.AssetPathToGUID(path);
             snapshot = EditorJsonUtility.ToJson(content);
-            owners = Owners();
+            // Setup already discovered owners for the list. Valid still rechecks them before every write.
+            owners = initialOwners ?? Owners();
         }
 
         private ContentAssignment(ContentAssignment source, string field, int index)

@@ -44,37 +44,68 @@ namespace DA2.AdventureFramework.Editor
         private TextField sceneNameField;
         private Vector2Field nodePositionField;
 
-        private static string RecentWorkspaceKey => $"DA2.AdventureWorkspace.{Application.dataPath}";
+        private bool binding;
+        internal static event Action WorkspaceOpened;
 
         [MenuItem("Window/Adventure Framework/Adventure Canvas")]
         private static void Open()
         {
-            string path = AssetDatabase.GUIDToAssetPath(EditorPrefs.GetString(RecentWorkspaceKey, string.Empty));
-            var recent = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(path);
-            var legacy = recent ? recent : AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(CanvasWorkspace.WorkspacePath);
-            if (legacy)
-                OpenFor(legacy);
-            else
+            var target = CanvasPreferences.ResolveRecent();
+            if (!target)
+            {
                 GameSetupWindow.Open();
+                return;
+            }
+            var result = OpenFor(target);
+            if (result.Status != CommandStatus.Success)
+                EditorUtility.DisplayDialog("Adventure Canvas", result.Diagnostic.Message, "OK");
         }
 
-        internal static void OpenFor(CanvasWorkspace target)
+        internal static CommandResult<CanvasWorkspace> OpenFor(CanvasWorkspace target)
         {
-            var window = GetWindow<AdventureCanvasWindow>("Adventure Canvas");
+            var path = AssetDatabase.GetAssetPath(target);
+            CommandResult<CanvasWorkspace> Error(CommandStatus status, string reason) =>
+                new(status, step: "Open workspace", diagnostic: new AdventureDiagnostic("CANVAS_OPEN_FAILED",
+                    AdventureSeverity.Error, reason, target && target.Game ? target.Game.GameId : default,
+                    "CanvasWorkspace", target ? target.WorkspaceId : null, path));
+
+            if (!target || !AssetDatabase.Contains(target) || EditorApplication.isPlayingOrWillChangePlaymode ||
+                EditorApplication.isUpdating || EditorApplication.isCompiling)
+                return Error(CommandStatus.Rejected, "Select a saved workspace in Edit Mode after import and compilation.");
+
+            var window = GetWindow<AdventureCanvasWindow>(false, "Adventure Canvas", false);
+            if (window.binding || window.operationDepth != 0 || window.viewport?.IsGesturing == true)
+                return Error(CommandStatus.Rejected, "Finish the current Canvas operation before opening a game.");
+
             window.minSize = new Vector2(570, 320);
-            EditorPrefs.SetString(RecentWorkspaceKey, AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(target)));
-            if (window.workspace != target)
-                window.Bind(target, SceneCatalog.Reader);
-            else if (window.viewport == null)
-                window.CreateGUI();
+            window.binding = true;
+            try
+            {
+                if (window.workspace != target || window.viewport == null)
+                    window.Bind(target, SceneCatalog.Reader);
+                else
+                    target.CheckSchema();
+            }
+            catch (Exception error)
+            {
+                return Error(CommandStatus.Failed, error.Message);
+            }
+            finally { window.binding = false; }
+
+            CanvasPreferences.RecordOpen(target);
+            WorkspaceOpened?.Invoke();
+            window.Focus();
+            return new(CommandStatus.Success, target);
         }
 
         internal void Bind(CanvasWorkspace target, ISceneCatalog source)
         {
+            target.CheckSchema();
             SaveUndoChanges();
             undoSavePending = false;
+            var previous = (workspace, catalog, selectedGuid, selectedObjectKey, selectedEdgeId, proxyEdgeIds,
+                linkSourceId, activeRulePort, portDiagnostic, sceneCommandDiagnostic);
             workspace = target;
-            objectCatalog.Clear();
             catalog = source;
             selectedGuid = null;
             selectedObjectKey = null;
@@ -85,6 +116,29 @@ namespace DA2.AdventureFramework.Editor
             portDiagnostic = null;
             expandedScenes.Clear();
             sceneCommandDiagnostic = null;
+            try
+            {
+                RebuildWorkspace();
+            }
+            catch (Exception error)
+            {
+                (workspace, catalog, selectedGuid, selectedObjectKey, selectedEdgeId, proxyEdgeIds,
+                    linkSourceId, activeRulePort, portDiagnostic, sceneCommandDiagnostic) = previous;
+                try { RebuildWorkspace(); }
+                catch (Exception restore)
+                {
+                    throw new InvalidOperationException(
+                        $"{error.Message} Could not restore the previous Canvas. {restore.Message}", restore);
+                }
+                throw;
+            }
+        }
+
+        private void RebuildWorkspace()
+        {
+            objectCatalog.Clear();
+            objectGroups.Clear();
+            gameplayLinks = Array.Empty<(GameplayPort, CanvasEdge)>();
             CreateGUI();
         }
 
@@ -147,8 +201,7 @@ namespace DA2.AdventureFramework.Editor
             viewport?.CancelGesture();
             root.Clear();
             catalog ??= SceneCatalog.Reader;
-            viewKey = workspace && AssetDatabase.Contains(workspace)
-                ? $"{RecentWorkspaceKey}.{AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(workspace))}.View" : null;
+            viewKey = CanvasPreferences.ViewKey(workspace);
             root.AddToClassList("adventure-window");
             var styles = AssetDatabase.LoadAssetAtPath<StyleSheet>(StylePath);
             if (styles && !root.styleSheets.Contains(styles))
@@ -164,6 +217,7 @@ namespace DA2.AdventureFramework.Editor
             var snap = new ToolbarToggle { text = "Snap", value = viewKey != null && EditorPrefs.GetBool(viewKey + ".Snap") };
             snap.RegisterValueChangedCallback(evt =>
             {
+                if (snap.panel == null) return;
                 viewport.Snap = evt.newValue;
                 if (viewKey != null)
                     EditorPrefs.SetBool(viewKey + ".Snap", evt.newValue);
@@ -205,8 +259,15 @@ namespace DA2.AdventureFramework.Editor
                 workspace.CommitLayouts(changes);
                 RefreshObjects();
             });
-            viewport.ViewCommitted += SaveView;
-            viewport.ZoomChanged += zoom => zoomLabel.text = $"{zoom:P0}";
+            var current = viewport;
+            viewport.ViewCommitted += (pan, zoom) =>
+            {
+                if (current == viewport) SaveView(pan, zoom);
+            };
+            viewport.ZoomChanged += zoom =>
+            {
+                if (current == viewport) zoomLabel.text = $"{zoom:P0}";
+            };
             viewport.ContextMenuRequested += PopulateContextMenu;
             body.Add(viewport);
 
@@ -263,7 +324,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void FrameOnFirstLayout(GeometryChangedEvent evt)
         {
-            if (evt.newRect.width <= 0 || evt.newRect.height <= 0)
+            if (evt.target != viewport || evt.newRect.width <= 0 || evt.newRect.height <= 0)
                 return;
 
             viewport.UnregisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
@@ -1212,7 +1273,7 @@ namespace DA2.AdventureFramework.Editor
             {
                 operation();
             }
-            catch (Exception error)
+            catch (Exception error) when (!binding)
             {
                 message.text = error.Message;
                 if (error is not InvalidOperationException)

@@ -87,7 +87,7 @@ namespace DA2.AdventureFramework.Editor
                 return new(CommandStatus.Rejected, diagnostic: Diagnostic(game, path, "INVALID_GAME_CONFIG", "Select a saved GameConfig."));
 
             var workspace = FindWorkspace(game);
-            if (!IsComplete(game, workspace))
+            if (!IsComplete(game, workspace, out _))
                 return new(CommandStatus.Rejected, diagnostic: Diagnostic(game, path, "GAME_SETUP_INCOMPLETE",
                     "Game setup is incomplete. Run Repair Setup.", "Repair Setup"));
 
@@ -265,9 +265,12 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
-        private static bool IsComplete(GameConfig game, CanvasWorkspace workspace) =>
-            game.BootstrapScene && game.ContentConfig && game.ContentVersion > 0 &&
-            !string.IsNullOrEmpty(ResolveEntry(game)) && workspace && SceneCatalog.IsValidFolder(workspace.Folder);
+        internal static bool IsComplete(GameConfig game, CanvasWorkspace workspace, out string entryPath)
+        {
+            entryPath = ResolveEntry(game);
+            return game.GameId.IsValid && game.BootstrapScene && game.ContentConfig && game.ContentVersion > 0 &&
+                !string.IsNullOrEmpty(entryPath) && workspace && SceneCatalog.IsValidFolder(workspace.Folder);
+        }
 
         internal static string ResolveEntry(GameConfig game)
         {
@@ -284,14 +287,8 @@ namespace DA2.AdventureFramework.Editor
             return info.ScopeStatus == SceneStatus.Available ? info.Path : null;
         }
 
-        private static CanvasWorkspace FindWorkspace(GameConfig game)
-        {
-            return AssetDatabase.FindAssets("t:CanvasWorkspace", new[] { "Assets" })
-                .Select(AssetDatabase.GUIDToAssetPath)
-                .OrderBy(path => path, StringComparer.Ordinal)
-                .Select(AssetDatabase.LoadAssetAtPath<CanvasWorkspace>)
-                .FirstOrDefault(workspace => workspace && workspace.Game == game);
-        }
+        private static CanvasWorkspace FindWorkspace(GameConfig game) =>
+            ProjectGames.Workspaces().FirstOrDefault(workspace => workspace.Game == game);
 
         private static bool IsGameAsset(GameConfig game, string path) =>
             game && game.GameId.IsValid && path.StartsWith("Assets/", StringComparison.Ordinal);

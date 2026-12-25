@@ -72,10 +72,15 @@ namespace DA2.AdventureFramework.Editor
             return nodes.Find(node => node.SceneGuid == guid);
         }
 
-        internal bool Upgrade(IEnumerable<string> formerlyExpanded = null)
+        internal void CheckSchema()
         {
             if (schemaVersion > CurrentSchemaVersion)
                 throw new InvalidOperationException("This workspace requires a newer Adventure Framework.");
+        }
+
+        internal bool Upgrade(IEnumerable<string> formerlyExpanded = null)
+        {
+            CheckSchema();
             bool needsId = string.IsNullOrEmpty(workspaceId);
             bool changed = needsId;
             if (needsId)

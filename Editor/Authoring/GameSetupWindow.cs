@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using UnityEditor;
 using UnityEditor.SceneManagement;
@@ -11,6 +12,22 @@ namespace DA2.AdventureFramework.Editor
     internal sealed class GameSetupWindow : EditorWindow
     {
         [UnityEngine.SerializeField] private string selectedGameGuid;
+
+        internal Func<string, string[]> FindAssets { get; set; }
+        private Action refreshGames;
+
+        private void ProjectChanged()
+        {
+            ClearReport();
+            EditorApplication.delayCall -= RefreshGames;
+            EditorApplication.delayCall += RefreshGames;
+        }
+
+        private void RefreshGames()
+        {
+            EditorApplication.delayCall -= RefreshGames;
+            refreshGames?.Invoke();
+        }
 
         private GameConfig SelectedGame()
         {
@@ -36,7 +53,8 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnEnable()
         {
-            EditorApplication.projectChanged += ClearReport;
+            EditorApplication.projectChanged += ProjectChanged;
+            AdventureCanvasWindow.WorkspaceOpened += RefreshGames;
             Undo.undoRedoPerformed += ClearReport;
             EditorSceneManager.sceneSaved += SceneSaved;
             EditorSceneManager.sceneDirtied += SceneSaved;
@@ -44,7 +62,10 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnDisable()
         {
-            EditorApplication.projectChanged -= ClearReport;
+            EditorApplication.projectChanged -= ProjectChanged;
+            AdventureCanvasWindow.WorkspaceOpened -= RefreshGames;
+            EditorApplication.delayCall -= RefreshGames;
+            refreshGames = null;
             Undo.undoRedoPerformed -= ClearReport;
             EditorSceneManager.sceneSaved -= SceneSaved;
             EditorSceneManager.sceneDirtied -= SceneSaved;
@@ -87,7 +108,6 @@ namespace DA2.AdventureFramework.Editor
             var title = new TextField("New game name");
             var folder = new ObjectField("Parent folder") { objectType = typeof(DefaultAsset), allowSceneObjects = false };
             var game = new ObjectField("Existing GameConfig") { objectType = typeof(GameConfig), allowSceneObjects = false };
-            game.SetValueWithoutNotify(SelectedGame());
             var message = new HelpBox(string.Empty, HelpBoxMessageType.Info);
             message.style.display = DisplayStyle.None;
 
@@ -135,7 +155,81 @@ namespace DA2.AdventureFramework.Editor
                     CheckConfig(result.Value);
                 Show(result, "Game created. Save → Open Validate Game → Generate Game Catalog → Preview.");
             }) { text = "Create Adventure Game" });
+            var header = new VisualElement();
+            header.style.flexDirection = FlexDirection.Row;
+            header.style.marginTop = 10;
+            var heading = new Label("Project Games");
+            heading.style.unityFontStyleAndWeight = FontStyle.Bold;
+            heading.style.flexGrow = 1;
+            header.Add(heading);
+            header.Add(new Button(RefreshGames) { text = "Refresh", name = "refresh-games" });
+            root.Add(header);
+            var list = new ScrollView { name = "project-games" };
+            list.style.maxHeight = 230;
+            list.style.flexShrink = 0;
+            root.Add(list);
             root.Add(game);
+            var destination = new Label { name = "workspace-path" };
+            destination.style.whiteSpace = WhiteSpace.Normal;
+            root.Add(destination);
+            var open = new Button(() =>
+            {
+                var result = GameSetup.Open(SelectedGame());
+                if (result.Status == CommandStatus.Success)
+                    result = AdventureCanvasWindow.OpenFor(result.Value);
+                Show(result, "Workspace opened.");
+            }) { text = "Open Existing", name = "open-existing" };
+            root.Add(open);
+            root.Add(message);
+
+            GameRow[] rows = Array.Empty<GameRow>();
+            void Highlight()
+            {
+                var selected = rows.FirstOrDefault(row => row.ConfigGuid == selectedGameGuid);
+                destination.text = selected == null ? "" : selected.WorkspacePath ?? "Missing workspace · Repair Setup";
+                foreach (var button in list.Children().OfType<Button>())
+                    button.style.unityFontStyleAndWeight = button.name == selectedGameGuid ? FontStyle.Bold : FontStyle.Normal;
+            }
+
+            void PopulateGames()
+            {
+                rows = ProjectGames.Query(FindAssets);
+                list.Clear();
+                if (rows.Length == 0)
+                    list.Add(new Label("No games found. Choose Create Adventure Game to start."));
+                foreach (var row in rows)
+                {
+                    string opened = row.LastOpened?.ToLocalTime().ToString("g") ?? "Never opened";
+                    string scene = row.EntryPath == null ? "Broken Entry" :
+                        $"Entry · {Path.GetFileNameWithoutExtension(row.EntryPath)} · {row.EntryPath}";
+                    var button = new Button(() =>
+                    {
+                        var path = AssetDatabase.GUIDToAssetPath(row.ConfigGuid);
+                        game.value = string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameConfig>(path);
+                    })
+                    {
+                        name = row.ConfigGuid, tooltip = row.Path, enableRichText = false,
+                        text = $"{row.Name}  ·  {opened}" + (row.NeedsRepair ? "  ·  Repair Setup" : "") +
+                            $"\n{row.Path}\n{scene}" +
+                            (row.DuplicateId ? "\nDuplicate GameId · These games may share saves." : "")
+                    };
+                    button.style.height = StyleKeyword.Auto;
+                    button.style.whiteSpace = WhiteSpace.Normal;
+                    button.style.unityTextAlign = TextAnchor.MiddleLeft;
+                    button.style.paddingTop = button.style.paddingBottom = 4;
+                    list.Add(button);
+                }
+                var current = SelectedGame();
+                game.SetValueWithoutNotify(current);
+                if (!current && !string.IsNullOrEmpty(selectedGameGuid))
+                {
+                    selectedGameGuid = null;
+                    message.style.display = DisplayStyle.None;
+                    Invalidate();
+                }
+                Refresh();
+            }
+
             var contentFields = new VisualElement();
             root.Add(contentFields);
             var saved = new Label();
@@ -151,16 +245,41 @@ namespace DA2.AdventureFramework.Editor
                 if (SelectedGame() is GameConfig config)
                     AdventureValidationWindow.OpenFor(config);
             }) { text = "Open Validate Game" };
-            void Refresh()
+            GameConfig displayedGame = null;
+            ContentConfig displayedContent = null;
+            string displayedPath = null;
+            string[] displayedOwners = Array.Empty<string>();
+
+            void RefreshContent(GameConfig config)
             {
-                var config = SelectedGame();
+                var content = config ? config.ContentConfig : null;
+                var path = content ? AssetDatabase.GetAssetPath(content) : null;
+                var owners = content ? rows.Where(row => row.Content == content).Select(row => row.Path)
+                    .OrderBy(owner => owner, StringComparer.Ordinal).ToArray() : Array.Empty<string>();
+                // Keep the existing controls and assignment feedback when only the list order changed.
+                if (ReferenceEquals(displayedGame, config) && ReferenceEquals(displayedContent, content) &&
+                    displayedPath == path && displayedOwners.SequenceEqual(owners))
+                    return;
+
+                displayedGame = config;
+                displayedContent = content;
+                displayedPath = path;
+                displayedOwners = owners;
                 contentFields.Clear();
-                if (config && config.ContentConfig)
+                if (content)
                 {
-                    var content = config.ContentConfig;
-                    contentFields.Add(ContentConfigInspector.Fields(content, () => config && SelectedGame() == config && config.ContentConfig == content));
+                    contentFields.Add(ContentConfigInspector.Fields(content,
+                        () => config && SelectedGame() == config && config.ContentConfig == content,
+                        owners.Contains(AssetDatabase.GetAssetPath(config)) ? owners : null));
                 }
                 else if (config) contentFields.Add(new Label("Content missing · Repair Setup"));
+            }
+
+            void Refresh()
+            {
+                Highlight();
+                var config = SelectedGame();
+                RefreshContent(config);
                 saved.text = config ? $"Saved options: {config.Setup2D} / {config.SetupUI}" : "";
                 if (config && config.Setup2D == Setup2DMode.Manual)
                     saved.text += "\nEnsure Entry has a Camera and AudioListener under Gameplay before Generate.";
@@ -175,7 +294,8 @@ namespace DA2.AdventureFramework.Editor
                 message.style.display = DisplayStyle.None;
                 Refresh();
             });
-            Refresh();
+            refreshGames = PopulateGames;
+            RefreshGames();
             root.Add(entry);
             root.Add(validate);
             game.RegisterValueChangedCallback(_ => Invalidate());
@@ -211,13 +331,6 @@ namespace DA2.AdventureFramework.Editor
                 if (config && config.BootstrapScene)
                     EditorGUIUtility.PingObject(config.BootstrapScene);
             }) { text = "Locate Bootstrap" });
-            root.Add(new Button(() =>
-            {
-                var result = GameSetup.Open(SelectedGame());
-                Show(result, "Workspace opened.");
-                if (result.Status == CommandStatus.Success)
-                    AdventureCanvasWindow.OpenFor(result.Value);
-            }) { text = "Open Existing" });
             root.Add(new Button(() =>
             {
                 Invalidate();
@@ -277,7 +390,6 @@ namespace DA2.AdventureFramework.Editor
                 Review();
             }) { text = "Repair Setup" });
             root.Add(preview);
-            root.Add(message);
         }
     }
 }
