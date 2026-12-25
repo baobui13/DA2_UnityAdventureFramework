@@ -136,6 +136,8 @@ namespace DA2.AdventureFramework.Editor
                 Show(result, "Game created. Save → Open Validate Game → Generate Game Catalog → Preview.");
             }) { text = "Create Adventure Game" });
             root.Add(game);
+            var contentFields = new VisualElement();
+            root.Add(contentFields);
             var saved = new Label();
             saved.style.whiteSpace = WhiteSpace.Normal;
             root.Add(saved);
@@ -152,6 +154,13 @@ namespace DA2.AdventureFramework.Editor
             void Refresh()
             {
                 var config = SelectedGame();
+                contentFields.Clear();
+                if (config && config.ContentConfig)
+                {
+                    var content = config.ContentConfig;
+                    contentFields.Add(ContentConfigInspector.Fields(content, () => config && SelectedGame() == config && config.ContentConfig == content));
+                }
+                else if (config) contentFields.Add(new Label("Content missing · Repair Setup"));
                 saved.text = config ? $"Saved options: {config.Setup2D} / {config.SetupUI}" : "";
                 if (config && config.Setup2D == Setup2DMode.Manual)
                     saved.text += "\nEnsure Entry has a Camera and AudioListener under Gameplay before Generate.";

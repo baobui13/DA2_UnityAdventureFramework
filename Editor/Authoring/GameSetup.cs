@@ -296,7 +296,7 @@ namespace DA2.AdventureFramework.Editor
         private static bool IsGameAsset(GameConfig game, string path) =>
             game && game.GameId.IsValid && path.StartsWith("Assets/", StringComparison.Ordinal);
 
-        private static bool IsRuntimeFolder(string folder) => !folder.Split('/')
+        internal static bool IsRuntimeFolder(string folder) => !folder.Split('/')
             .Any(segment => string.Equals(segment, "Editor", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(segment, "StreamingAssets", StringComparison.OrdinalIgnoreCase));
 
@@ -308,7 +308,7 @@ namespace DA2.AdventureFramework.Editor
                     || string.Equals(Path.GetFileName(entry), Path.GetFileName(path) + ".meta", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static bool CanSave(UnityEngine.Object asset)
+        internal static bool CanSave(UnityEngine.Object asset)
         {
             string path = AssetDatabase.GetAssetPath(asset);
             return File.Exists(path) && !EditorUtility.IsDirty(asset) && AssetDatabase.IsOpenForEdit(asset) &&
@@ -401,7 +401,7 @@ namespace DA2.AdventureFramework.Editor
             AssetDatabase.SaveAssetIfDirty(game);
         }
 
-        private static bool IsWritableFolder(string folder)
+        internal static bool IsWritableFolder(string folder)
         {
             // Check every segment before asking Unity to resolve a potentially aliased path.
             var parts = folder.Split('/');
@@ -422,7 +422,7 @@ namespace DA2.AdventureFramework.Editor
                 AssetDatabase.IsOpenForEdit(folder));
         }
 
-        private static CommandResult<GameConfig> CheckEditMode(GameConfig game, string path)
+        internal static CommandResult<GameConfig> CheckEditMode(GameConfig game, string path)
         {
             if (EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
                 EditorApplication.isUpdating || PrefabStageUtility.GetCurrentPrefabStage() != null)

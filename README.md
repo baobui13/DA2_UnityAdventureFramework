@@ -11,6 +11,8 @@ For package verification, see [Run the Linux test player](Documentation~/Linux-T
 
 In **Window > Adventure Framework > Game Setup**, enter a name and select **Create Adventure Game**. The defaults add an orthographic camera and an AudioListener under the inactive Gameplay root. **Default UI** creates a local panel and theme for the New Game menu. No sample import is required.
 
+In **Game Setup**, select an existing game or inspect its **ContentConfig**. Save pending changes first. Drop a saved library or dialogue into an empty field, or choose **Create & Assign**. **Add Dialogue** appends a new conversation. Undo keeps the asset file. To recover a partial assignment, drag the reported file into the indicated field. Use **Check Setup** and **Open Validate Game** to verify the catalog.
+
 - With **Self-managed**, Preview starts Entry automatically. Provide your own interface.
 - If you clear **Add 2D Camera & Listener**, select **Open Entry**. Add an active child under Gameplay with one enabled Camera and one enabled AudioListener. Leave Gameplay inactive and save the scene before generating the catalog.
 
