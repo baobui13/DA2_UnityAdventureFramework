@@ -73,6 +73,10 @@ namespace DA2.AdventureFramework.Editor
         {
             if (edits.Count == 0)
                 return;
+            const string operation = "Repair Adventure Setup";
+            Undo.IncrementCurrentGroup();
+            int group = Undo.GetCurrentGroup();
+            Undo.SetCurrentGroupName(operation);
             var selection = Selection.objects;
             var active = SceneManager.GetActiveScene();
             try
@@ -101,6 +105,7 @@ namespace DA2.AdventureFramework.Editor
             }
             finally
             {
+                Undo.CollapseUndoOperations(group);
                 if (active.isLoaded && SceneManager.GetActiveScene() != active)
                     SceneManager.SetActiveScene(active);
                 Selection.objects = selection;
@@ -141,6 +146,7 @@ namespace DA2.AdventureFramework.Editor
             var root = entry.GameplayRoot.transform;
             var camera = Device<Camera>(scene, root);
             var listener = Device<AudioListener>(scene, root);
+            bool undo = !EditorSceneManager.IsPreviewScene(scene);
             var additions = new List<Component>();
             if (!camera)
             {
@@ -150,13 +156,16 @@ namespace DA2.AdventureFramework.Editor
                 device.transform.localPosition = Vector3.back * 10;
                 camera = device.AddComponent<Camera>();
                 camera.orthographic = true;
+                if (undo)
+                    Undo.RegisterCreatedObjectUndo(device, "Create gameplay camera");
                 additions.Add(camera);
             }
             if (!listener)
             {
                 if (PrefabUtility.IsPartOfPrefabInstance(camera))
                     throw new InvalidOperationException("Add the listener to the prefab manually.");
-                additions.Add(camera.gameObject.AddComponent<AudioListener>());
+                additions.Add(undo ? Undo.AddComponent<AudioListener>(camera.gameObject)
+                    : camera.gameObject.AddComponent<AudioListener>());
             }
             if (additions.Count > 0)
             {
@@ -167,7 +176,10 @@ namespace DA2.AdventureFramework.Editor
                     int index = bindings.arraySize++;
                     bindings.GetArrayElementAtIndex(index).objectReferenceValue = component;
                 }
-                serialized.ApplyModifiedPropertiesWithoutUndo();
+                if (undo)
+                    serialized.ApplyModifiedProperties();
+                else
+                    serialized.ApplyModifiedPropertiesWithoutUndo();
             }
             AdventureSceneContent.GetStagedCamera(entry);
             return additions.Count > 0;
@@ -196,8 +208,12 @@ namespace DA2.AdventureFramework.Editor
             CheckPanel(panel);
             if (PrefabUtility.IsPartOfPrefabInstance(bootstrap))
                 throw new InvalidOperationException("Repair the Bootstrap prefab manually.");
+            bool undo = !EditorSceneManager.IsPreviewScene(scene);
             if (!document)
-                document = bootstrap.gameObject.AddComponent<UIDocument>();
+                document = undo ? Undo.AddComponent<UIDocument>(bootstrap.gameObject)
+                    : bootstrap.gameObject.AddComponent<UIDocument>();
+            if (undo)
+                Undo.RecordObject(document, "Assign menu panel");
             document.panelSettings = panel;
             return true;
         }

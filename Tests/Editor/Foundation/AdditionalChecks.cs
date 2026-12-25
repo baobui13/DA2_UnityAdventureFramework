@@ -37,6 +37,43 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
         }
 
         [Test]
+        public void OpenEntryCanUndoBothDevicesAndBindingsTogether()
+        {
+            var game = GameSetup.CreateBlank(root, "UndoGame", Setup2DMode.Manual, SetupUIMode.SelfManaged).Value;
+            var assetPath = AssetDatabase.GetAssetPath(game);
+            string path = GameSetup.ResolveEntry(game);
+            var current = SceneManager.GetActiveScene();
+            bool untitled = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(current.path) && !current.isDirty;
+            var priorSetup = current.rootCount == 0 ? NewSceneSetup.EmptyScene : NewSceneSetup.DefaultGameObjects;
+            var scene = EditorSceneManager.OpenScene(path, untitled ? OpenSceneMode.Single : OpenSceneMode.Additive);
+            try
+            {
+                var entry = SetupRepair.Components<AdventureSceneEntry>(scene).Single();
+                int originalCount = entry.Bindings.Count;
+                game = AssetDatabase.LoadAssetAtPath<GameConfig>(assetPath);
+                var result = GameSetup.Repair(game, true, false);
+                Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
+                Assert.That(entry.Bindings.Count, Is.EqualTo(originalCount + 2));
+                Undo.PerformUndo();
+                Assert.That(entry.Bindings.Count, Is.EqualTo(originalCount));
+                Assert.That(SetupRepair.Components<Camera>(scene), Is.Empty);
+                Assert.That(SetupRepair.Components<AudioListener>(scene), Is.Empty);
+                Assert.IsTrue(scene.isDirty);
+                Undo.PerformRedo();
+                Assert.That(entry.Bindings.Count, Is.EqualTo(originalCount + 2));
+                Assert.That(SetupRepair.Components<Camera>(scene), Has.Length.EqualTo(1));
+                Assert.That(SetupRepair.Components<AudioListener>(scene), Has.Length.EqualTo(1));
+            }
+            finally
+            {
+                if (untitled)
+                    EditorSceneManager.NewScene(priorSetup, NewSceneMode.Single);
+                else
+                    EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
+        [Test]
         public void CustomCameraAndPanelPreserveBytes()
         {
             var game = GameSetup.CreateBlank(root, "Custom", Setup2DMode.Minimal, SetupUIMode.Default).Value;
