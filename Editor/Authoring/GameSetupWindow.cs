@@ -6,6 +6,16 @@ namespace DA2.AdventureFramework.Editor
 {
     internal sealed class GameSetupWindow : EditorWindow
     {
+        [UnityEngine.SerializeField] private string selectedGameGuid;
+
+        private GameConfig SelectedGame()
+        {
+            if (string.IsNullOrEmpty(selectedGameGuid))
+                return null;
+            string path = AssetDatabase.GUIDToAssetPath(selectedGameGuid);
+            return string.IsNullOrEmpty(path) ? null : AssetDatabase.LoadAssetAtPath<GameConfig>(path);
+        }
+
         [MenuItem("Window/Adventure Framework/Game Setup")]
         internal static void Open()
         {
@@ -23,6 +33,7 @@ namespace DA2.AdventureFramework.Editor
             var title = new TextField("New game name");
             var folder = new ObjectField("Parent folder") { objectType = typeof(DefaultAsset), allowSceneObjects = false };
             var game = new ObjectField("Existing GameConfig") { objectType = typeof(GameConfig), allowSceneObjects = false };
+            game.SetValueWithoutNotify(SelectedGame());
             var message = new HelpBox(string.Empty, HelpBoxMessageType.Info);
             message.style.display = DisplayStyle.None;
 
@@ -74,25 +85,28 @@ namespace DA2.AdventureFramework.Editor
             root.Add(saved);
             var entry = new Button(() =>
             {
-                if (game.value is GameConfig config && GameSetup.ResolveEntry(config) is string path)
+                if (SelectedGame() is GameConfig config && GameSetup.ResolveEntry(config) is string path)
                     AssetDatabase.OpenAsset(AssetDatabase.LoadAssetAtPath<SceneAsset>(path));
             }) { text = "Open Entry" };
             var validate = new Button(() =>
             {
-                if (game.value is GameConfig config)
+                if (SelectedGame() is GameConfig config)
                     AdventureValidationWindow.OpenFor(config);
             }) { text = "Open Validate Game" };
             void Refresh()
             {
-                var config = game.value as GameConfig;
+                var config = SelectedGame();
                 saved.text = config ? $"Saved options: {config.Setup2D} / {config.SetupUI}" : "";
                 if (config && config.Setup2D == Setup2DMode.Manual)
                     saved.text += "\nEnsure Entry has a Camera and AudioListener under Gameplay before Generate.";
                 entry.SetEnabled(config && GameSetup.ResolveEntry(config) != null);
                 validate.SetEnabled(config);
             }
-            game.RegisterValueChangedCallback(_ =>
+            game.RegisterValueChangedCallback(evt =>
             {
+                selectedGameGuid = evt.newValue
+                    ? AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(evt.newValue))
+                    : null;
                 message.style.display = DisplayStyle.None;
                 Refresh();
             });
@@ -101,14 +115,14 @@ namespace DA2.AdventureFramework.Editor
             root.Add(validate);
             root.Add(new Button(() =>
             {
-                var result = GameSetup.Open(game.value as GameConfig);
+                var result = GameSetup.Open(SelectedGame());
                 Show(result, "Workspace opened.");
                 if (result.Status == CommandStatus.Success)
                     AdventureCanvasWindow.OpenFor(result.Value);
             }) { text = "Open Existing" });
             root.Add(new Button(() =>
             {
-                var result = GameSetup.Repair(game.value as GameConfig);
+                var result = GameSetup.Repair(SelectedGame());
                 Refresh();
                 Show(result, "Setup is ready. Open Existing to edit its workspace.");
             }) { text = "Repair Setup" });

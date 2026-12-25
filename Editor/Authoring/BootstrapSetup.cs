@@ -9,10 +9,13 @@ namespace DA2.AdventureFramework.Editor
 {
     internal static class BootstrapSetup
     {
+        internal static string ThemePath(string folder) => folder + "/AdventureTheme.tss";
+        internal static string PanelPath(string folder) => folder + "/Panel.asset";
+
         internal static string CreatePanel(string folder, List<string> changes)
         {
-            string themePath = folder + "/AdventureTheme.tss";
-            string panelPath = folder + "/Panel.asset";
+            string themePath = ThemePath(folder);
+            string panelPath = PanelPath(folder);
             GameSetup.EnsureAvailable(themePath);
             GameSetup.EnsureAvailable(panelPath);
             using (var stream = new FileStream(themePath, FileMode.CreateNew, FileAccess.Write))

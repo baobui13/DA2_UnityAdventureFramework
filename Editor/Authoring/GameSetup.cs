@@ -19,8 +19,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal static CommandResult<GameConfig> CreateBlank(string parent, string name, Setup2DMode devices, SetupUIMode ui)
         {
-            if (devices is not (Setup2DMode.Minimal or Setup2DMode.Manual) ||
-                ui is not (SetupUIMode.Default or SetupUIMode.SelfManaged))
+            if (devices == Setup2DMode.Legacy || ui == SetupUIMode.Legacy)
                 return Reject(null, parent, "INVALID_GAME_SETUP", "Choose the 2D and UI options for the new game.");
             return CreateChecked(parent, name, true, devices: devices, ui: ui);
         }
@@ -31,6 +30,11 @@ namespace DA2.AdventureFramework.Editor
         {
             if (!confirmed)
                 return new(CommandStatus.Cancelled, revision: revision);
+
+            bool legacy = devices == Setup2DMode.Legacy && ui == SetupUIMode.Legacy;
+            if (!legacy && (devices is not (Setup2DMode.Minimal or Setup2DMode.Manual) ||
+                ui is not (SetupUIMode.Default or SetupUIMode.SelfManaged)))
+                return Reject(null, parent, "INVALID_GAME_SETUP", "Choose valid 2D and UI options.");
 
             name = name?.Trim();
             if (string.IsNullOrEmpty(name) || name.StartsWith(".") || name.EndsWith(".") ||
@@ -128,6 +132,8 @@ namespace DA2.AdventureFramework.Editor
                 string entryPath = ResolveEntry(game);
                 string scenesFolder = $"{folder}/Scenes";
                 string editorFolder = $"{folder}/Editor";
+                bool needsPanel = !game.BootstrapScene && game.SetupUI == SetupUIMode.Default;
+                string uiFolder = $"{folder}/UI";
                 string bootstrapPath = $"{folder}/Bootstrap.unity";
                 string templatePath = $"{scenesFolder}/Entry.unity";
                 string contentPath = $"{folder}/ContentConfig.asset";
@@ -152,9 +158,14 @@ namespace DA2.AdventureFramework.Editor
                 if (!workspace && !CanUseFolder(editorFolder))
                     return Blocked(editorFolder, $"Choose a writable folder or resolve the conflict at {editorFolder}.");
 
+                if (needsPanel && !CanUseFolder(uiFolder))
+                    return Blocked(uiFolder, $"Choose a writable folder or resolve the conflict at {uiFolder}.");
+
                 foreach (var path in new[]
                 {
                     game.BootstrapScene ? null : bootstrapPath,
+                    needsPanel ? BootstrapSetup.ThemePath(uiFolder) : null,
+                    needsPanel ? BootstrapSetup.PanelPath(uiFolder) : null,
                     game.ContentConfig ? null : contentPath,
                     workspace ? null : workspacePath,
                     game.EntrySceneId.IsValid ? null : templatePath
@@ -167,11 +178,11 @@ namespace DA2.AdventureFramework.Editor
                 if (!game.BootstrapScene)
                 {
                     string panelPath = null;
-                    if (game.SetupUI == SetupUIMode.Default)
+                    if (needsPanel)
                     {
                         step = "Create default UI";
                         EnsureFolder(folder, "UI", changes);
-                        panelPath = BootstrapSetup.CreatePanel(folder + "/UI", changes);
+                        panelPath = BootstrapSetup.CreatePanel(uiFolder, changes);
                     }
                     step = "Create bootstrap scene";
                     beforeBootstrap?.Invoke();

@@ -4,6 +4,7 @@ using System.Linq;
 using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
+using UnityEditor.UIElements;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -57,6 +58,56 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
             var saved = AssetDatabase.LoadAssetAtPath<GameConfig>(path);
             Assert.That(saved.Setup2D, Is.EqualTo(Setup2DMode.Minimal));
             Assert.That(saved.SetupUI, Is.EqualTo(SetupUIMode.Default));
+        }
+
+        [Test]
+        public void RebuildingSetupRetainsTheChosenGame()
+        {
+            var game = GameSetup.Create(parent, "Chosen").Value;
+            var window = ScriptableObject.CreateInstance<GameSetupWindow>();
+            try
+            {
+                ObjectField GameField() => window.rootVisualElement.Query<ObjectField>().ToList()
+                    .Single(field => field.objectType == typeof(GameConfig));
+                window.ShowUtility();
+                GameField().value = game;
+                window.CreateGUI();
+                Assert.That(GameField().value, Is.EqualTo(game));
+            }
+            finally { window.Close(); }
+        }
+
+        [TestCase(99, 2)]
+        [TestCase(2, 99)]
+        [TestCase(0, 2)]
+        public void InvalidModesNeverWriteConfig(int devices, int ui)
+        {
+            var result = GameSetup.CreateChecked(parent, "Invalid", true,
+                devices: (Setup2DMode)devices, ui: (SetupUIMode)ui);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(Directory.Exists(parent + "/Invalid"), Is.False);
+        }
+
+        [TestCase("UI.meta")]
+        [TestCase("UI/PANEL.asset.meta")]
+        [TestCase("UI/adventuretheme.tss.meta")]
+        public void RepairRejectsOccupiedMenuPathsBeforeWriting(string obstacle)
+        {
+            var partial = GameSetup.Create(parent, "Stopped", () => throw new IOException("Stop"));
+            using var serialized = new SerializedObject(partial.Value);
+            serialized.FindProperty("setupUI").intValue = (int)SetupUIMode.Default;
+            serialized.ApplyModifiedPropertiesWithoutUndo();
+            AssetDatabase.SaveAssetIfDirty(partial.Value);
+            string folder = parent + "/Stopped";
+            if (obstacle.Contains("/"))
+                AssetDatabase.CreateFolder(folder, "UI");
+            string path = folder + "/" + obstacle;
+            File.WriteAllText(path, "keep");
+            var result = GameSetup.Repair(partial.Value);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(result.Changes, Is.Empty);
+            Assert.That(File.ReadAllText(path), Is.EqualTo("keep"));
+            Assert.That(File.Exists(folder + "/Bootstrap.unity"), Is.False);
         }
 
         [TestCase(true, true)]
