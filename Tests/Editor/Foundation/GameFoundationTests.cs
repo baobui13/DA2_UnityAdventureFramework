@@ -25,6 +25,44 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
         [TearDown]
         public void DeleteFolder() => AssetDatabase.DeleteAsset(parent);
 
+        [TestCase("Scenes")]
+        [TestCase("Editor")]
+        [TestCase("Bootstrap.unity")]
+        [TestCase("ContentConfig.asset")]
+        public void RepairRejectsOccupiedTargetBeforeBootstrap(string target)
+        {
+            string folder = $"{parent}/Occupied";
+            var partial = GameSetup.Create(parent, "Occupied", () => throw new IOException("Stop"));
+            Assert.That(partial.Status, Is.EqualTo(CommandStatus.PartialSuccess));
+            string obstacle = $"{folder}/{target.ToUpperInvariant()}.meta";
+            File.WriteAllText(obstacle, "keep");
+            var config = File.ReadAllBytes($"{folder}/GameConfig.asset");
+            var result = GameSetup.Repair(partial.Value);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(result.Changes, Is.Empty);
+            Assert.That(result.Revision, Is.EqualTo(partial.Revision));
+            Assert.That(File.ReadAllText(obstacle), Is.EqualTo("keep"));
+            Assert.That(File.Exists($"{folder}/Bootstrap.unity"), Is.False);
+            CollectionAssert.AreEqual(config, File.ReadAllBytes($"{folder}/GameConfig.asset"));
+        }
+
+        [Test]
+        public void RepairPreservesUnsavedWorkspaceScope()
+        {
+            var game = GameSetup.Create(parent, "UnsavedScope").Value;
+            var workspace = GameSetup.Open(game).Value;
+            workspace.SetFolder($"{parent}/Missing");
+            EditorUtility.SetDirty(workspace);
+            string path = AssetDatabase.GetAssetPath(workspace);
+            var bytes = File.ReadAllBytes(path);
+            var result = GameSetup.Repair(game);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(result.Changes, Is.Empty);
+            Assert.That(EditorUtility.IsDirty(workspace), Is.True);
+            Assert.That(workspace.Folder, Is.Null.Or.Empty);
+            CollectionAssert.AreEqual(bytes, File.ReadAllBytes(path));
+        }
+
         [TestCase("Packages")]
         [TestCase("Assets/..")]
         [TestCase("Assets/../Assets")]

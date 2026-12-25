@@ -97,8 +97,7 @@ namespace DA2.AdventureFramework.Editor
                 if (!IsRuntimeFolder(folder) || !IsWritableFolder(folder))
                     return Reject(game, path, "INVALID_GAME_FOLDER",
                         "Use a writable GameConfig folder outside Editor and StreamingAssets before repair.");
-                if (!File.Exists(path) || EditorUtility.IsDirty(game) || !AssetDatabase.IsOpenForEdit(game) ||
-                    (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) != 0)
+                if (!CanSave(game))
                     return Reject(game, path, "GAME_CONFIG_LOCKED", "Save GameConfig and make it writable before repair.");
             }
             catch (Exception ex) when (ex is IOException || ex is UnauthorizedAccessException)
@@ -125,15 +124,36 @@ namespace DA2.AdventureFramework.Editor
                 string contentPath = $"{folder}/ContentConfig.asset";
                 string workspacePath = $"{editorFolder}/AdventureWorkspace.asset";
 
-                // Resolve existing links before filling missing pieces. A path collision belongs to its current asset.
+                // Repair must reject conflicts before writing. Create may already own a folder and config.
+                CommandResult<GameConfig> Blocked(string path, string message) =>
+                    changes.Count == 0
+                        ? Reject(game, path, "GAME_SETUP_CONFLICT", message)
+                        : Failure(game, path, step, new InvalidOperationException(message), changes);
+
                 if (game.ContentVersion < 1 || (game.EntrySceneId.IsValid && string.IsNullOrEmpty(entryPath)) ||
                     (!game.EntrySceneId.IsValid && game.Scenes.Count != 0))
-                    throw new InvalidOperationException("The game has invalid content version or a broken entry registration.");
-                EnsureAvailable(game.BootstrapScene, bootstrapPath);
-                EnsureAvailable(game.ContentConfig, contentPath);
-                EnsureAvailable(workspace, workspacePath);
-                if (!game.EntrySceneId.IsValid)
-                    EnsureAvailable(null, templatePath);
+                    return Blocked(AssetDatabase.GetAssetPath(game),
+                        "The game has invalid content version or a broken entry registration.");
+
+                if (workspace && !SceneCatalog.IsValidFolder(workspace.Folder) && !CanSave(workspace))
+                    return Blocked(AssetDatabase.GetAssetPath(workspace), "Save the workspace and make it writable before repair.");
+
+                if (!game.EntrySceneId.IsValid && !CanUseFolder(scenesFolder))
+                    return Blocked(scenesFolder, $"Choose a writable folder or resolve the conflict at {scenesFolder}.");
+                if (!workspace && !CanUseFolder(editorFolder))
+                    return Blocked(editorFolder, $"Choose a writable folder or resolve the conflict at {editorFolder}.");
+
+                foreach (var path in new[]
+                {
+                    game.BootstrapScene ? null : bootstrapPath,
+                    game.ContentConfig ? null : contentPath,
+                    workspace ? null : workspacePath,
+                    game.EntrySceneId.IsValid ? null : templatePath
+                })
+                {
+                    if (path != null && Exists(path))
+                        return Blocked(path, $"An unlinked asset already exists at {path}.");
+                }
 
                 step = "Create bootstrap scene";
                 if (!game.BootstrapScene)
@@ -246,9 +266,18 @@ namespace DA2.AdventureFramework.Editor
                     || string.Equals(Path.GetFileName(entry), Path.GetFileName(path) + ".meta", StringComparison.OrdinalIgnoreCase));
         }
 
-        private static void EnsureAvailable(UnityEngine.Object assigned, string path)
+        private static bool CanSave(UnityEngine.Object asset)
         {
-            if (!assigned && Exists(path))
+            string path = AssetDatabase.GetAssetPath(asset);
+            return File.Exists(path) && !EditorUtility.IsDirty(asset) && AssetDatabase.IsOpenForEdit(asset) &&
+                (File.GetAttributes(path) & (FileAttributes.ReadOnly | FileAttributes.ReparsePoint)) == 0;
+        }
+
+        private static bool CanUseFolder(string path) => !Exists(path) || IsWritableFolder(path);
+
+        private static void EnsureAvailable(string path)
+        {
+            if (Exists(path))
                 throw new InvalidOperationException($"An unlinked asset already exists at {path}.");
         }
 
@@ -273,7 +302,7 @@ namespace DA2.AdventureFramework.Editor
 
         private static void CreateAsset(UnityEngine.Object asset, string path, List<string> changes)
         {
-            EnsureAvailable(null, path);
+            EnsureAvailable(path);
             AssetDatabase.CreateAsset(asset, path);
             if (!AssetDatabase.Contains(asset))
                 throw new InvalidOperationException($"Unity could not create {path}.");
@@ -283,7 +312,7 @@ namespace DA2.AdventureFramework.Editor
 
         private static void SaveScene(string path, Action populate, List<string> changes)
         {
-            EnsureAvailable(null, path);
+            EnsureAvailable(path);
             Scene previous = SceneManager.GetActiveScene();
             bool replaceUntitled = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(previous.path) && !previous.isDirty;
             var previousSetup = previous.rootCount == 0 ? NewSceneSetup.EmptyScene : NewSceneSetup.DefaultGameObjects;
