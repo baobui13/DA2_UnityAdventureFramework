@@ -26,7 +26,8 @@ namespace DA2.AdventureFramework.Editor
 
         internal static CommandResult<GameConfig> CreateChecked(string parent, string name, bool confirmed,
             Action<string> beforeWrite = null, Action beforeBootstrap = null,
-            Setup2DMode devices = Setup2DMode.Legacy, SetupUIMode ui = SetupUIMode.Legacy)
+            Setup2DMode devices = Setup2DMode.Legacy, SetupUIMode ui = SetupUIMode.Legacy,
+            Action<string> afterSceneSave = null)
         {
             if (!confirmed)
                 return new(CommandStatus.Cancelled, revision: revision);
@@ -66,7 +67,7 @@ namespace DA2.AdventureFramework.Editor
                 config = ScriptableObject.CreateInstance<GameConfig>();
                 config.Initialize(name, devices, ui);
                 CreateAsset(config, $"{folder}/GameConfig.asset", changes);
-                return Complete(config, folder, changes, beforeBootstrap);
+                return Complete(config, folder, changes, beforeBootstrap, afterSceneSave: afterSceneSave);
             }
             catch (Exception ex)
             {
@@ -124,7 +125,13 @@ namespace DA2.AdventureFramework.Editor
             try
             {
                 var plan = SetupRepair.Plan(game, devices, menu, panel);
-                return Complete(game, folder, changes, null, plan);
+                string panelPath = null;
+                if (!game.BootstrapScene && menu && panel)
+                {
+                    SetupRepair.CheckPanel(panel);
+                    panelPath = AssetDatabase.GetAssetPath(panel);
+                }
+                return Complete(game, folder, changes, null, plan, selectedPanel: panelPath);
             }
             catch (Exception error)
             {
@@ -133,7 +140,8 @@ namespace DA2.AdventureFramework.Editor
         }
 
         private static CommandResult<GameConfig> Complete(GameConfig game, string folder, List<string> changes,
-            Action beforeBootstrap, SetupRepair plan = null)
+            Action beforeBootstrap, SetupRepair plan = null, Action<string> afterSceneSave = null,
+            string selectedPanel = null)
         {
             string step = "Check game setup";
             string configGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(game));
@@ -144,7 +152,7 @@ namespace DA2.AdventureFramework.Editor
                 string entryPath = ResolveEntry(game);
                 string scenesFolder = $"{folder}/Scenes";
                 string editorFolder = $"{folder}/Editor";
-                bool needsPanel = !game.BootstrapScene && game.SetupUI == SetupUIMode.Default;
+                bool needsPanel = !game.BootstrapScene && selectedPanel == null && game.SetupUI == SetupUIMode.Default;
                 string uiFolder = $"{folder}/UI";
                 string bootstrapPath = $"{folder}/Bootstrap.unity";
                 string templatePath = $"{scenesFolder}/Entry.unity";
@@ -191,7 +199,7 @@ namespace DA2.AdventureFramework.Editor
                 plan?.Apply(changes);
                 if (!game.BootstrapScene)
                 {
-                    string panelPath = null;
+                    string panelPath = selectedPanel;
                     if (needsPanel)
                     {
                         step = "Create default UI";
@@ -201,6 +209,7 @@ namespace DA2.AdventureFramework.Editor
                     step = "Create bootstrap scene";
                     beforeBootstrap?.Invoke();
                     SaveScene(bootstrapPath, () => BootstrapSetup.Populate(panelPath), changes);
+                    afterSceneSave?.Invoke(bootstrapPath);
                     game = ReloadConfig();
                     game.AssignBootstrap(AssetDatabase.LoadAssetAtPath<SceneAsset>(bootstrapPath));
                     Save(game);
@@ -213,6 +222,7 @@ namespace DA2.AdventureFramework.Editor
                     var id = SceneId.New();
                     var devices = game.Setup2D;
                     SaveScene(templatePath, () => EntrySetup.Populate(id, devices), changes);
+                    afterSceneSave?.Invoke(templatePath);
                     string guid = AssetDatabase.AssetPathToGUID(templatePath, AssetPathToGUIDOptions.OnlyExistingAssets);
                     if (string.IsNullOrEmpty(guid))
                         throw new InvalidOperationException($"Unity did not assign a GUID for {templatePath}.");

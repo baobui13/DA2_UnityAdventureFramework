@@ -58,6 +58,12 @@ namespace DA2.AdventureFramework.Editor.Tests.Foundation
             var saved = AssetDatabase.LoadAssetAtPath<GameConfig>(path);
             Assert.That(saved.Setup2D, Is.EqualTo(Setup2DMode.Minimal));
             Assert.That(saved.SetupUI, Is.EqualTo(SetupUIMode.Default));
+            var panel = AssetDatabase.LoadAssetAtPath<PanelSettings>(folder + "/UI/Panel.asset");
+            Assert.That(GameSetup.Repair(saved).Status, Is.EqualTo(CommandStatus.Rejected));
+            var recovered = GameSetup.Repair(saved, true, true, panel);
+            Assert.That(recovered.Status, Is.EqualTo(CommandStatus.Success), recovered.Diagnostic?.Message);
+            Assert.That(SetupReport.Check(recovered.Value).UI, Is.EqualTo(SetupReport.State.Pass));
+            Assert.That(GameSetup.Repair(recovered.Value).Changes, Is.Empty);
         }
 
         [Test]

@@ -12,6 +12,7 @@ namespace DA2.AdventureFramework.Editor
         internal enum State { Unchecked, Pass, Warning, Error }
         internal State Structure, Source, UI, Catalog;
         private readonly List<string> messages = new();
+        internal IReadOnlyList<AdventureDiagnostic> Diagnostics { get; private set; } = Array.Empty<AdventureDiagnostic>();
         internal string Details => string.Join("\n", messages);
 
         private State Inspect(Func<State> check)
@@ -33,7 +34,10 @@ namespace DA2.AdventureFramework.Editor
             {
                 if (EditorUtility.IsDirty(game))
                     throw new InvalidOperationException("Save GameConfig before checking.");
-                return GameSetup.Open(game).Status == CommandStatus.Success ? State.Pass : State.Error;
+                var structure = GameSetup.Open(game);
+                if (structure.Diagnostic != null)
+                    report.messages.Add(structure.Diagnostic.Code + ": " + structure.Diagnostic.Message);
+                return structure.Status == CommandStatus.Success ? State.Pass : State.Error;
             });
             report.Source = report.Inspect(() =>
             {
@@ -85,7 +89,13 @@ namespace DA2.AdventureFramework.Editor
                 report.Inspect(() =>
                 {
                     var validation = GameCatalogCompiler.Verify(game, null, out var fingerprint);
-                    report.messages.AddRange(validation.Diagnostics.Select(item => item.Code + ": " + item.Message));
+                    report.Diagnostics = validation.Diagnostics.OrderByDescending(item => item.Severity)
+                        .ThenBy(item => item.SourceLocator, StringComparer.Ordinal)
+                        .ThenBy(item => item.Code, StringComparer.Ordinal).ToArray();
+                    report.messages.AddRange(report.Diagnostics.Select(item => item.Code + ": " + item.Message));
+                    if (validation.Diagnostics.Any(item => item.Severity == AdventureSeverity.Error &&
+                        item.Code != "CATALOG_MISSING" && item.Code != "CATALOG_STALE" && item.Code != "CATALOG_DIRTY"))
+                        return State.Unchecked;
                     if (!string.IsNullOrEmpty(fingerprint))
                         report.Catalog = State.Pass;
                     else if (validation.Diagnostics.Any(item => item.Code.StartsWith("CATALOG_", StringComparison.Ordinal)))

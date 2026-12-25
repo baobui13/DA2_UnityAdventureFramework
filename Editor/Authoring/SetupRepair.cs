@@ -173,6 +173,14 @@ namespace DA2.AdventureFramework.Editor
             return additions.Count > 0;
         }
 
+        internal static void CheckPanel(PanelSettings panel)
+        {
+            if (!panel || !panel.themeStyleSheet || !AssetDatabase.Contains(panel) ||
+                !GameCatalogCompiler.IsRuntimeAssetPath(AssetDatabase.GetAssetPath(panel.themeStyleSheet)) || !GameCatalogCompiler.IsRuntimeAssetPath(AssetDatabase.GetAssetPath(panel)) ||
+                EditorUtility.IsDirty(panel))
+                throw new InvalidOperationException("Choose a saved runtime panel with a theme and check Bootstrap.");
+        }
+
         private static bool RepairMenu(Scene scene, PanelSettings panel)
         {
             var bootstrap = Components<AdventureBootstrap>(scene).Single();
@@ -185,10 +193,9 @@ namespace DA2.AdventureFramework.Editor
                     throw new InvalidOperationException("SETUP_THEME_MISSING: Restore the panel theme.");
                 return false;
             }
-            if (!panel || !panel.themeStyleSheet || !AssetDatabase.Contains(panel) ||
-                !GameCatalogCompiler.IsRuntimeAssetPath(AssetDatabase.GetAssetPath(panel.themeStyleSheet)) || !GameCatalogCompiler.IsRuntimeAssetPath(AssetDatabase.GetAssetPath(panel)) ||
-                EditorUtility.IsDirty(panel) || PrefabUtility.IsPartOfPrefabInstance(bootstrap))
-                throw new InvalidOperationException("Choose a saved runtime panel with a theme and check Bootstrap.");
+            CheckPanel(panel);
+            if (PrefabUtility.IsPartOfPrefabInstance(bootstrap))
+                throw new InvalidOperationException("Repair the Bootstrap prefab manually.");
             if (!document)
                 document = bootstrap.gameObject.AddComponent<UIDocument>();
             document.panelSettings = panel;

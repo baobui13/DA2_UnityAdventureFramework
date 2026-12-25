@@ -28,6 +28,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void ClearReport()
         {
+            rootVisualElement.Q("setup-actions")?.Clear();
             var report = rootVisualElement.Q<Label>("setup-report");
             if (report != null)
                 report.text = "";
@@ -61,10 +62,26 @@ namespace DA2.AdventureFramework.Editor
             root.style.paddingTop = 10;
             var report = new Label { name = "setup-report" };
             report.style.whiteSpace = WhiteSpace.Normal;
+            var actions = new VisualElement { name = "setup-actions" };
+            void CheckConfig(GameConfig config)
+            {
+                actions.Clear();
+                var status = SetupReport.Check(config);
+                report.text = status.ToString();
+                foreach (var item in status.Diagnostics.Where(ValidationReport.CanLocate))
+                {
+                    actions.Add(new Button(() =>
+                    {
+                        if (config && SelectedGame() == config && ValidationReport.CanLocate(item))
+                            ValidationReport.OpenFix(item);
+                    }) { text = "Open Fix · " + item.Code });
+                }
+            }
             var preview = new VisualElement();
             void Invalidate()
             {
                 report.text = "";
+                actions.Clear();
                 preview.Clear();
             }
             var title = new TextField("New game name");
@@ -115,7 +132,7 @@ namespace DA2.AdventureFramework.Editor
                 if (result.Value && AssetDatabase.Contains(result.Value))
                     game.value = result.Value;
                 if (result.Value)
-                    report.text = SetupReport.Check(result.Value).ToString();
+                    CheckConfig(result.Value);
                 Show(result, "Game created. Save → Open Validate Game → Generate Game Catalog → Preview.");
             }) { text = "Create Adventure Game" });
             root.Add(game);
@@ -156,9 +173,28 @@ namespace DA2.AdventureFramework.Editor
             root.Add(new Button(() =>
             {
                 Invalidate();
-                report.text = SetupReport.Check(SelectedGame()).ToString();
+                CheckConfig(SelectedGame());
             }) { text = "Check Setup" });
             root.Add(report);
+            root.Add(actions);
+            root.Add(new Button(() =>
+            {
+                var config = SelectedGame();
+                var path = config ? GameSetup.ResolveEntry(config) : null;
+                if (!string.IsNullOrEmpty(path))
+                    EditorGUIUtility.PingObject(AssetDatabase.LoadAssetAtPath<SceneAsset>(path));
+            }) { text = "Locate Entry" });
+            root.Add(new Button(() =>
+            {
+                var config = SelectedGame();
+                if (!config)
+                    return;
+                var errors = GameValidator.ValidateBuild(config, null).Diagnostics
+                    .Where(item => item.Code == "SCENE_PROFILE_EXCLUDED")
+                    .Select(item => item.SourceLocator).ToArray();
+                report.text = errors.Length == 0 ? "Global scene list: no exclusions reported."
+                    : "SCENE_PROFILE_EXCLUDED (global)\n" + string.Join("\n", errors);
+            }) { text = "Check Global Scene List" });
             root.Add(new Button(() => EditorGUIUtility.PingObject(SelectedGame())) { text = "Locate GameConfig" });
             root.Add(new Button(() =>
             {
@@ -201,7 +237,7 @@ namespace DA2.AdventureFramework.Editor
                     preview.Clear();
                     Refresh();
                     Show(result, result.Changes.Count == 0 ? "No changes." : "Repair saved.");
-                    report.text = SetupReport.Check(SelectedGame()).ToString();
+                    CheckConfig(SelectedGame());
                 }) { text = "Apply Repair" };
                 void Review()
                 {
