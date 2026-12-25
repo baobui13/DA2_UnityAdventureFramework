@@ -1,4 +1,8 @@
+using System;
+using System.Linq;
 using UnityEditor;
+using UnityEditor.SceneManagement;
+using UnityEngine;
 using UnityEditor.UIElements;
 using UnityEngine.UIElements;
 
@@ -22,6 +26,31 @@ namespace DA2.AdventureFramework.Editor
             GetWindow<GameSetupWindow>("Adventure Game Setup");
         }
 
+        private void ClearReport()
+        {
+            var report = rootVisualElement.Q<Label>("setup-report");
+            if (report != null)
+                report.text = "";
+        }
+
+        private void OnEnable()
+        {
+            EditorApplication.projectChanged += ClearReport;
+            Undo.undoRedoPerformed += ClearReport;
+            EditorSceneManager.sceneSaved += SceneSaved;
+            EditorSceneManager.sceneDirtied += SceneSaved;
+        }
+
+        private void OnDisable()
+        {
+            EditorApplication.projectChanged -= ClearReport;
+            Undo.undoRedoPerformed -= ClearReport;
+            EditorSceneManager.sceneSaved -= SceneSaved;
+            EditorSceneManager.sceneDirtied -= SceneSaved;
+        }
+
+        private void SceneSaved(UnityEngine.SceneManagement.Scene scene) => ClearReport();
+
         public void CreateGUI()
         {
             rootVisualElement.Clear();
@@ -30,6 +59,14 @@ namespace DA2.AdventureFramework.Editor
             root.style.paddingLeft = 12;
             root.style.paddingRight = 12;
             root.style.paddingTop = 10;
+            var report = new Label { name = "setup-report" };
+            report.style.whiteSpace = WhiteSpace.Normal;
+            var preview = new VisualElement();
+            void Invalidate()
+            {
+                report.text = "";
+                preview.Clear();
+            }
             var title = new TextField("New game name");
             var folder = new ObjectField("Parent folder") { objectType = typeof(DefaultAsset), allowSceneObjects = false };
             var game = new ObjectField("Existing GameConfig") { objectType = typeof(GameConfig), allowSceneObjects = false };
@@ -77,6 +114,8 @@ namespace DA2.AdventureFramework.Editor
                     menu.index == 0 ? SetupUIMode.Default : SetupUIMode.SelfManaged);
                 if (result.Value && AssetDatabase.Contains(result.Value))
                     game.value = result.Value;
+                if (result.Value)
+                    report.text = SetupReport.Check(result.Value).ToString();
                 Show(result, "Game created. Save → Open Validate Game → Generate Game Catalog → Preview.");
             }) { text = "Create Adventure Game" });
             root.Add(game);
@@ -113,6 +152,20 @@ namespace DA2.AdventureFramework.Editor
             Refresh();
             root.Add(entry);
             root.Add(validate);
+            game.RegisterValueChangedCallback(_ => Invalidate());
+            root.Add(new Button(() =>
+            {
+                Invalidate();
+                report.text = SetupReport.Check(SelectedGame()).ToString();
+            }) { text = "Check Setup" });
+            root.Add(report);
+            root.Add(new Button(() => EditorGUIUtility.PingObject(SelectedGame())) { text = "Locate GameConfig" });
+            root.Add(new Button(() =>
+            {
+                var config = SelectedGame();
+                if (config && config.BootstrapScene)
+                    EditorGUIUtility.PingObject(config.BootstrapScene);
+            }) { text = "Locate Bootstrap" });
             root.Add(new Button(() =>
             {
                 var result = GameSetup.Open(SelectedGame());
@@ -122,10 +175,63 @@ namespace DA2.AdventureFramework.Editor
             }) { text = "Open Existing" });
             root.Add(new Button(() =>
             {
-                var result = GameSetup.Repair(SelectedGame());
-                Refresh();
-                Show(result, "Setup is ready. Open Existing to edit its workspace.");
+                Invalidate();
+                var config = SelectedGame();
+                if (!config)
+                    return;
+                var devices = new Toggle("Add missing Camera / AudioListener") { value = config.Setup2D == Setup2DMode.Minimal };
+                var menuRepair = new Toggle("Restore default menu") { value = config.SetupUI == SetupUIMode.Default };
+                var panel = new ObjectField("Existing panel") { objectType = typeof(PanelSettings), allowSceneObjects = false };
+                var summary = new Label();
+                summary.style.whiteSpace = WhiteSpace.Normal;
+                string snapshot = null;
+                string Snapshot() => string.Join("|", new[] { AssetDatabase.GetAssetPath(config), GameSetup.ResolveEntry(config),
+                    AssetDatabase.GetAssetPath(config.BootstrapScene), AssetDatabase.GetAssetPath(panel.value) }
+                    .Where(path => !string.IsNullOrEmpty(path))
+                    .Select(path => AssetDatabase.AssetPathToGUID(path) + path + AssetDatabase.GetAssetDependencyHash(path)));
+                var apply = new Button(() =>
+                {
+                    if (!config || SelectedGame() != config || snapshot != Snapshot())
+                    {
+                        Invalidate();
+                        report.text = "Source changed. Review Repair Setup again.";
+                        return;
+                    }
+                    var result = GameSetup.Repair(config, devices.value, menuRepair.value, panel.value as PanelSettings);
+                    preview.Clear();
+                    Refresh();
+                    Show(result, result.Changes.Count == 0 ? "No changes." : "Repair saved.");
+                    report.text = SetupReport.Check(SelectedGame()).ToString();
+                }) { text = "Apply Repair" };
+                void Review()
+                {
+                    apply.SetEnabled(false);
+                    try
+                    {
+                        var plan = SetupRepair.Plan(config, devices.value, menuRepair.value, panel.value as PanelSettings);
+                        summary.text = GameSetup.Open(config).Status == CommandStatus.Success
+                            ? "Keep existing structure." : "Repair missing structure using saved options.";
+                        summary.text += plan.Summary.Length == 0 ? "\nNo scene additions." : "\nAdd to:\n" + plan.Summary;
+                        snapshot = Snapshot();
+                        apply.SetEnabled(true);
+                    }
+                    catch (Exception error)
+                    {
+                        summary.text = "Blocked: " + error.Message;
+                    }
+                }
+                devices.RegisterValueChangedCallback(_ => Review());
+                menuRepair.RegisterValueChangedCallback(_ => Review());
+                panel.RegisterValueChangedCallback(_ => Review());
+                preview.Add(devices);
+                preview.Add(menuRepair);
+                preview.Add(panel);
+                preview.Add(summary);
+                preview.Add(apply);
+                preview.Add(new Button(preview.Clear) { text = "Cancel" });
+                Review();
             }) { text = "Repair Setup" });
+            root.Add(preview);
             root.Add(message);
         }
     }

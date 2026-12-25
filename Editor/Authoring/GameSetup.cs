@@ -93,7 +93,11 @@ namespace DA2.AdventureFramework.Editor
             return new(CommandStatus.Success, workspace, revision);
         }
 
-        internal static CommandResult<GameConfig> Repair(GameConfig game)
+        internal static CommandResult<GameConfig> Repair(GameConfig game) =>
+            Repair(game, game && game.Setup2D == Setup2DMode.Minimal, game && game.SetupUI == SetupUIMode.Default);
+
+        internal static CommandResult<GameConfig> Repair(GameConfig game, bool devices, bool menu,
+            UnityEngine.UIElements.PanelSettings panel = null)
         {
             string path = AssetDatabase.GetAssetPath(game);
             if (!IsGameAsset(game, path))
@@ -117,11 +121,19 @@ namespace DA2.AdventureFramework.Editor
             {
                 return Failure(game, path, "Check game folder", ex, changes);
             }
-            return Complete(game, folder, changes, null);
+            try
+            {
+                var plan = SetupRepair.Plan(game, devices, menu, panel);
+                return Complete(game, folder, changes, null, plan);
+            }
+            catch (Exception error)
+            {
+                return Reject(game, path, "GAME_SETUP_CONFLICT", error.Message);
+            }
         }
 
         private static CommandResult<GameConfig> Complete(GameConfig game, string folder, List<string> changes,
-            Action beforeBootstrap)
+            Action beforeBootstrap, SetupRepair plan = null)
         {
             string step = "Check game setup";
             string configGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(game));
@@ -175,6 +187,8 @@ namespace DA2.AdventureFramework.Editor
                         return Blocked(path, $"An unlinked asset already exists at {path}.");
                 }
 
+                step = "Repair existing scenes";
+                plan?.Apply(changes);
                 if (!game.BootstrapScene)
                 {
                     string panelPath = null;
