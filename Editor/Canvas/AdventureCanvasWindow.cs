@@ -195,6 +195,21 @@ namespace DA2.AdventureFramework.Editor
             viewport?.LoseFocus();
         }
 
+        private ToolbarToggle snap;
+        internal bool BusyFor(CanvasWorkspace target) => workspace == target && viewport?.IsGesturing == true;
+
+        internal void ResetViewFor(CanvasWorkspace target)
+        {
+            if (workspace != target || viewport == null) return;
+            snap.SetValueWithoutNotify(false);
+            viewport.Snap = false;
+            viewport.UnregisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
+            if (viewport.layout.width > 0 && viewport.layout.height > 0)
+                FrameInitialView();
+            else
+                viewport.RegisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
+        }
+
         public void CreateGUI()
         {
             VisualElement root = rootVisualElement;
@@ -214,10 +229,12 @@ namespace DA2.AdventureFramework.Editor
             zoomLabel = new Label("100%");
             zoomLabel.AddToClassList("adventure-zoom");
             toolbar.Add(zoomLabel);
-            var snap = new ToolbarToggle { text = "Snap", value = viewKey != null && EditorPrefs.GetBool(viewKey + ".Snap") };
+            toolbar.Add(new ToolbarButton(() => CanvasPreferences.Reset(() => workspace))
+                { text = "Reset Local Preferences" });
+            snap = new ToolbarToggle { text = "Snap", value = viewKey != null && EditorPrefs.GetBool(viewKey + ".Snap") };
             snap.RegisterValueChangedCallback(evt =>
             {
-                if (snap.panel == null) return;
+                if (evt.target != snap || snap.panel == null) return;
                 viewport.Snap = evt.newValue;
                 if (viewKey != null)
                     EditorPrefs.SetBool(viewKey + ".Snap", evt.newValue);
@@ -328,7 +345,22 @@ namespace DA2.AdventureFramework.Editor
                 return;
 
             viewport.UnregisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
-            FrameCurrentGraph();
+            FrameInitialView();
+        }
+
+        private void FrameInitialView()
+        {
+            var keyBeforeFrame = viewKey;
+            try
+            {
+                viewKey = null;
+                viewport.SetView(Vector2.zero, 1f);
+                FrameCurrentGraph();
+            }
+            finally
+            {
+                viewKey = keyBeforeFrame;
+            }
         }
 
         private void FrameCurrentGraph()

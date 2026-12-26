@@ -68,6 +68,79 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             return workspace;
         }
 
+        [UnityTest]
+        public IEnumerator ResetAfterLayoutPreservesOtherWorkspace()
+        {
+            RequireWindow();
+            string path = AssetDatabase.GetAssetPath(Make("A"));
+            Make("B");
+            var a = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(path);
+            EditorPrefs.SetFloat(views[1] + ".Zoom", .5f);
+            EditorPrefs.SetFloat(views[0] + ".Zoom", 2f);
+            EditorPrefs.SetBool(views[0] + ".Snap", true);
+            Assert.AreEqual(CommandStatus.Success, AdventureCanvasWindow.OpenFor(a).Status);
+            canvas = EditorWindow.GetWindow<AdventureCanvasWindow>();
+            yield return null;
+            var viewport = canvas.rootVisualElement.Q<CanvasViewport>();
+            Assert.IsTrue(viewport.Snap);
+            using (var down = PointerDownEvent.GetPooled(new Event { type = EventType.MouseDown, button = 2 }))
+            {
+                down.target = viewport;
+                viewport.SendEvent(down);
+            }
+            Assert.IsTrue(viewport.IsGesturing);
+            CanvasPreferences.Reset(() => a, (_, _, _, _) =>
+            {
+                Assert.Fail("Reset must reject active gestures before confirmation.");
+                return false;
+            });
+            viewport.CancelGesture();
+            Assert.IsTrue(viewport.Snap);
+            var bytes = System.IO.File.ReadAllBytes(path);
+            var dirty = EditorUtility.IsDirty(a);
+            CanvasPreferences.Reset(() => a, (_, _, _, _) => false);
+            Assert.IsTrue(EditorPrefs.HasKey(Key));
+            Assert.IsTrue(viewport.Snap);
+            for (int i = 0; i < 2; i++)
+            {
+                CanvasPreferences.Reset(() => a, (_, _, _, _) => true);
+                yield return null;
+                yield return null;
+                Assert.IsFalse(viewport.Snap);
+                Assert.IsFalse(EditorPrefs.HasKey(views[0] + ".Zoom"));
+                Assert.IsFalse(EditorPrefs.HasKey(Key));
+                Assert.IsFalse(EditorPrefs.HasKey(Key + ".History"));
+                Assert.AreEqual(.5f, EditorPrefs.GetFloat(views[1] + ".Zoom"));
+                Assert.AreEqual(dirty, EditorUtility.IsDirty(a));
+                CollectionAssert.AreEqual(bytes, System.IO.File.ReadAllBytes(path));
+            }
+        }
+
+        [UnityTest]
+        public IEnumerator EmptyWorkspaceResetsToIdentityWithoutUndo()
+        {
+            RequireWindow();
+            var empty = ScriptableObject.CreateInstance<CanvasWorkspace>();
+            empty.Initialize(null, folder);
+            AssetDatabase.CreateAsset(empty, folder + "/Empty.asset");
+            var prefix = CanvasPreferences.ViewKey(empty);
+            views.Add(prefix);
+            EditorPrefs.SetFloat(prefix + ".Zoom", 1.75f);
+            EditorPrefs.SetFloat(prefix + ".X", 31);
+            canvas = EditorWindow.GetWindow<AdventureCanvasWindow>();
+            canvas.Bind(empty, SceneCatalog.Reader);
+            yield return null;
+            var viewport = canvas.rootVisualElement.Q<CanvasViewport>();
+            Assert.IsEmpty(empty.Nodes);
+            int group = Undo.GetCurrentGroup();
+            CanvasPreferences.Reset(() => empty, (_, _, _, _) => true);
+            Assert.AreEqual(group, Undo.GetCurrentGroup());
+            yield return null;
+            Assert.AreEqual(Vector2.zero, viewport.GraphToView(Vector2.zero));
+            Assert.AreEqual(Vector2.one, viewport.GraphToView(Vector2.one));
+            Assert.IsFalse(EditorPrefs.HasKey(prefix + ".Zoom"));
+        }
+
         [Test]
         public void ControlOpenChoosesFirstWorkspaceWithoutRecordingHistory()
         {

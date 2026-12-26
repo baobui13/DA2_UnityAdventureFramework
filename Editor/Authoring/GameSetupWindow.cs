@@ -23,7 +23,7 @@ namespace DA2.AdventureFramework.Editor
             EditorApplication.delayCall += RefreshGames;
         }
 
-        private void RefreshGames()
+        internal void RefreshGames()
         {
             EditorApplication.delayCall -= RefreshGames;
             refreshGames?.Invoke();
@@ -180,6 +180,12 @@ namespace DA2.AdventureFramework.Editor
                 Show(result, "Workspace opened.");
             }) { text = "Open Existing", name = "open-existing" };
             root.Add(open);
+            root.Add(new Button(() =>
+            {
+                var target = SelectedGame();
+                if (target)
+                    CanvasPreferences.Reset(() => SelectedGame() == target ? ProjectGames.Workspaces().FirstOrDefault(w => w.Game == target) : null);
+            }) { text = "Reset Local Preferences" });
             root.Add(message);
 
             GameRow[] rows = Array.Empty<GameRow>();
