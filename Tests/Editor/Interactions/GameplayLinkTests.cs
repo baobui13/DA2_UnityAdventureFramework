@@ -11,6 +11,92 @@ namespace DA2.AdventureFramework.Editor.Tests
 {
     public sealed class GameplayLinkTests
     {
+        [Serializable]
+        sealed class LinkRules { public TriggerBinding[] triggerBindings; }
+
+        internal static ObjectGraphNode PrepareLinks(CanvasWorkspace workspace, GameConfig game, Scene kitchen)
+        {
+            var nodes = ObjectGraphNode.Build(workspace, game.Scenes[0].UnityGuid,
+                ObjectAuthoring.ReadGameplayObjects(kitchen, game).ToArray());
+            var door = nodes.Single(n => n.Target.name == "BackDoor");
+            var spare = nodes.Single(n => n.Target.name == "BrassKey");
+            var state = new ObjectStateKey("Collected");
+            RuleAction Load(string id) => new(id, ActionKind.LoadScene, new ActionArgs(scene: game.Scenes[1].SceneId));
+            var click = new InteractionRule("click", true,
+                new[] { new RuleCondition(ConditionKind.ObjectStateEquals, spare.LayoutId, objectState: state) },
+                new[] { Load("first"), new RuleAction("change", ActionKind.SetObjectState,
+                    new ActionArgs(spare.LayoutId, objectState: state)),
+                    new RuleAction("animate", ActionKind.PlayAnimation, new ActionArgs(door.LayoutId, text: "OpenDoor")),
+                    new RuleAction("broken", ActionKind.LoadScene, new ActionArgs(scene: SceneId.New())),
+                    new RuleAction("implicit", ActionKind.SetObjectState, new ActionArgs(objectState: state)) });
+            var use = new InteractionRule("use", true, Array.Empty<RuleCondition>(), new[] { Load("second") });
+            JsonUtility.FromJsonOverwrite(JsonUtility.ToJson(new LinkRules { triggerBindings = new[]
+            {
+                new TriggerBinding(InteractionTrigger.Click, null, click),
+                new TriggerBinding(InteractionTrigger.UseItem, null, use)
+            }}), door.Rules);
+            EditorUtility.SetDirty(door.Rules);
+            AssetDatabase.SaveAssetIfDirty(door.Rules);
+            workspace.ConnectPresentation(door, workspace.Find(game.Scenes[1].UnityGuid));
+            return door;
+        }
+
+        [Test]
+        public void LiveAndFileLinksHaveTheSameIdsWithoutDuplicateOrWritableSnapshots()
+        {
+            var folder = "Assets/DA2Links_" + Guid.NewGuid().ToString("N");
+            var active = SceneManager.GetActiveScene();
+            var previous = Selection.activeObject;
+            CanvasWorkspace workspace = null;
+            Scene kitchen = default, garden = default;
+            try
+            {
+                AssetDatabase.CreateFolder("Assets", folder.Substring(7));
+                var game = KitchenGardenFixture.Create(folder, false);
+                workspace = ScriptableObject.CreateInstance<CanvasWorkspace>();
+                AssetDatabase.CreateAsset(workspace, folder + "/Workspace.asset");
+                workspace.Initialize(game, folder);
+                workspace.Reconcile(folder);
+                kitchen = EditorSceneManager.OpenScene(folder + "/Kitchen.unity", OpenSceneMode.Additive);
+                var door = PrepareLinks(workspace, game, kitchen);
+                string id = door.NodeId;
+                var index = new UsageIndex();
+                var catalog = new ObjectCatalog();
+                GameplayLinks.Link[] Read(bool file)
+                {
+                    index.Begin(game, ReferenceFields.Source(workspace));
+                    while (index.Running) index.Tick(index.Generation);
+                    Assert.IsTrue(index.Complete, index.Status);
+                    catalog.Project(workspace);
+                    var links = GameplayLinks.Merge(catalog.KnownNodes.ToArray(), workspace, index)
+                        .Where(l => l.Edge.From.NodeId == id).ToArray();
+                    Assert.AreEqual(6, links.Length);
+                    Assert.AreEqual(1, links.Count(l => l.Problem != null));
+                    Assert.AreEqual(2, links.Count(l => l.Edge.To.NodeId == workspace.Find(game.Scenes[1].UnityGuid).NodeId));
+                    Assert.AreEqual(1, workspace.PresentationEdges.Count);
+                    Assert.IsTrue(links.All(l => file ? !l.Port.Set && l.Origin == "File" : l.Port.Set && l.Origin == "Live"));
+                    return links;
+                }
+                var ids = Read(false).Select(l => l.Edge.EdgeId).ToArray();
+                EditorSceneManager.CloseScene(kitchen, true);
+                CollectionAssert.AreEqual(ids, Read(true).Select(l => l.Edge.EdgeId));
+                garden = EditorSceneManager.OpenScene(folder + "/Garden.unity", OpenSceneMode.Additive);
+                CollectionAssert.AreEqual(ids, Read(true).Select(l => l.Edge.EdgeId));
+                kitchen = EditorSceneManager.OpenScene(folder + "/Kitchen.unity", OpenSceneMode.Additive);
+                EditorSceneManager.CloseScene(garden, true);
+                CollectionAssert.AreEqual(ids, Read(false).Select(l => l.Edge.EdgeId));
+            }
+            finally
+            {
+                if (garden.isLoaded) EditorSceneManager.CloseScene(garden, true);
+                if (kitchen.isLoaded) EditorSceneManager.CloseScene(kitchen, true);
+                if (active.IsValid() && active.isLoaded) SceneManager.SetActiveScene(active);
+                Selection.activeObject = previous;
+                if (workspace) Undo.ClearUndo(workspace);
+                AssetDatabase.DeleteAsset(folder);
+            }
+        }
+
         [Test]
         public void AllObjectPortsRequireCompatibleTargetsAndRejectStaleMembers()
         {
@@ -108,6 +194,12 @@ namespace DA2.AdventureFramework.Editor.Tests
                 var edge = GameplayLinks.Project(new[] { source }, workspace).Single().Edge;
                 Assert.That(edge.Kind, Is.EqualTo(CanvasEdgeKind.Gameplay));
                 Assert.That(edge.From.NodeId, Is.EqualTo(source.NodeId));
+
+                // Three identical binding contexts must not collide in the Canvas lookup.
+                var duplicates = GameplayLinks.Merge(new[] { source, source, source }, workspace, new UsageIndex());
+                Assert.AreEqual(3, duplicates.Select(l => l.Edge.EdgeId).Distinct().Count());
+                Assert.IsTrue(duplicates.All(l => l.OriginalId == edge.EdgeId && !l.Port.Set &&
+                    l.Problem == "Duplicate link ID"));
                 Assert.That(edge.To.NodeId, Is.EqualTo(destination.NodeId));
                 Assert.That(workspace.PresentationEdges, Is.Empty);
 

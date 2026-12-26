@@ -181,48 +181,110 @@ namespace DA2.AdventureFramework.Editor
             new(CommandStatus.Rejected, diagnostic: new AdventureDiagnostic("GAMEPLAY_PORT_REJECTED",
                 AdventureSeverity.Error, message, default, "Rule Port", port, null));
 
-        public static IEnumerable<(GameplayPort Port, CanvasEdge Edge)> Project(IEnumerable<ObjectGraphNode> objects,
-            CanvasWorkspace workspace)
+        internal sealed class Link
         {
-            foreach (var source in objects)
-            {
-                var set = source.Rules;
-                if (!set || source.HasWarning || !string.Equals(set.OwnerObjectId, source.LayoutId, StringComparison.OrdinalIgnoreCase))
-                    continue;
-
-                foreach (var trigger in set.TriggerBindings)
-                    foreach (var rule in trigger.Rules)
-                    {
-                        foreach (var condition in rule.Conditions)
-                            if (condition.Kind == ConditionKind.ObjectStateEquals && !string.IsNullOrEmpty(condition.Operand))
-                            {
-                                var port = new GameplayPort(set, rule.RuleId, condition.ConditionId, CanvasNodeKind.Object, true);
-                                yield return (port, Edge(port, source.NodeId, ObjectNode(objects, condition.Operand)));
-                            }
-                        foreach (var action in rule.Actions)
-                        {
-                            if (action.Kind == ActionKind.LoadScene && action.Args.Scene.IsValid)
-                            {
-                                var port = new GameplayPort(set, rule.RuleId, action.ActionId, CanvasNodeKind.Scene);
-                                var registration = workspace.Game ? workspace.Game.Scenes.FirstOrDefault(row => row.SceneId == action.Args.Scene) : null;
-                                yield return (port, Edge(port, source.NodeId, workspace.Find(registration?.UnityGuid)?.NodeId));
-                            }
-                            else if (action.Kind is ActionKind.SetObjectState or ActionKind.PlayAnimation && !string.IsNullOrEmpty(action.Args.Operand))
-                            {
-                                var port = new GameplayPort(set, rule.RuleId, action.ActionId, CanvasNodeKind.Object);
-                                yield return (port, Edge(port, source.NodeId, ObjectNode(objects, action.Args.Operand)));
-                            }
-                        }
-                    }
-            }
+            internal CanvasEdge Edge;
+            internal GameplayPort Port;
+            internal UsageRow Row;
+            internal string OriginalId, Origin, Problem;
+            internal string Label => $"{Row.Location.Trigger} · Rule {Row.Context.RuleOrdinal} · " +
+                $"{(Row.Location.Field == "condition.operand" ? "Condition" : "Action")} {Row.Context.StepOrdinal} " +
+                $"{Row.Location.ExpectedKind} · {Origin}" + (Problem == null ? "" : " · " + Problem);
         }
 
-        private static string ObjectNode(IEnumerable<ObjectGraphNode> objects, string id) =>
-            objects.FirstOrDefault(node => !node.HasWarning && string.Equals(node.LayoutId, id, StringComparison.OrdinalIgnoreCase))?.NodeId
-                ?? CanvasWorkspace.ObjectNodeId(string.Empty, id);
+        // Use the same typed fields as Find Usages. File snapshots never own a writable port.
+        internal static Link[] Merge(ObjectGraphNode[] nodes, CanvasWorkspace workspace, UsageIndex index)
+        {
+            var game = workspace.Game;
+            if (!game) return Array.Empty<Link>();
+            var links = new List<Link>();
+            var objects = new List<(string Id, string Node, string Guid)>();
+            var live = nodes.Where(n => !n.Unloaded && n.Target && n.Object).ToArray();
+            foreach (var node in live) objects.Add((node.Object.InstanceId, node.NodeId, node.SceneGuid));
+            string Node(string guid, string id) => workspace.FindObjectLayout(guid, id)?.NodeId ??
+                CanvasWorkspace.ObjectNodeId(string.Empty, id);
 
-        private static CanvasEdge Edge(GameplayPort port, string source, string destination) =>
-            new(port.EdgeId, new CanvasPortRef(source, CanvasPortKey.Out), new CanvasPortRef(destination, CanvasPortKey.In),
-                CanvasEdgeKind.Gameplay);
+            void Add(UsageRow row, string from, ObjectRuleSet set, string origin)
+            {
+                var loc = row.Location;
+                if (loc.SetId == null || row.Role != UsageRole.Direct ||
+                    row.Key.Kind is not (ReferenceKind.Scene or ReferenceKind.Object)) return;
+                bool condition = loc.Field == "condition.operand";
+                bool scene = row.Key.Kind == ReferenceKind.Scene;
+                var id = $"{loc.SetId}:{loc.RuleId}:{(condition ? "condition" : "action")}:{loc.MemberId}";
+                string target = null, problem = row.Error;
+                if (scene)
+                {
+                    var matches = game.Scenes.Where(r => r != null && r.SceneId.IsValid && r.SceneId.ToString() == row.Key.Id).ToArray();
+                    var destination = matches.Length == 1 ? workspace.Find(matches[0].UnityGuid) : null;
+                    if (destination?.Status == SceneStatus.Available) target = destination.NodeId;
+                    else if (destination?.Status == SceneStatus.OutsideScope) problem = "Scene outside scope";
+                    else problem ??= matches.Length > 1 ? "Ambiguous scene" : "Missing scene";
+                }
+                else
+                {
+                    var matches = objects.Where(o => string.Equals(o.Id, row.Raw, StringComparison.OrdinalIgnoreCase)).ToArray();
+                    if (matches.Length == 1)
+                    {
+                        target = matches[0].Node;
+                        if (loc.ExpectedKind == nameof(ActionKind.PlayAnimation) && matches[0].Guid != row.Context.SceneGuid)
+                            problem = "Animation target in another scene";
+                    }
+                    else if (matches.Length > 1) problem = "Ambiguous object";
+                    else if (index.Complete) problem ??= "Missing object";
+                    else origin += " · Target unverified";
+                }
+                var port = set ? new GameplayPort(set, loc.RuleId, loc.MemberId,
+                    scene ? CanvasNodeKind.Scene : CanvasNodeKind.Object, condition) : default;
+                if (set && port.ExpectedKind < 0) problem = "Ambiguous member";
+                links.Add(new Link { OriginalId = id, Row = row, Origin = origin, Problem = problem, Port = port,
+                    Edge = new CanvasEdge(id, new CanvasPortRef(from, CanvasPortKey.Out),
+                        new CanvasPortRef(target, CanvasPortKey.In), CanvasEdgeKind.Gameplay) });
+            }
+
+            var files = index.Sources.Where(s => s.Scene && (string.IsNullOrEmpty(s.Path) || !SceneCatalog.IsLoadedScene(
+                UnityEngine.SceneManagement.SceneManager.GetSceneByPath(s.Path)))).ToArray();
+            foreach (var source in files)
+            foreach (var row in source.Rows)
+                if (row.Role == UsageRole.Definition && row.Key.Kind == ReferenceKind.Object)
+                    objects.Add((row.Raw, Node(row.Context.SceneGuid, row.Raw), row.Context.SceneGuid));
+            foreach (var source in files)
+            foreach (var row in source.Rows)
+                if (row.Location.SetId != null && !string.IsNullOrEmpty(row.Context.OwnerId))
+                    Add(row, Node(row.Context.SceneGuid, row.Context.OwnerId), null,
+                        source.State == UsageIndex.Freshness.Current && !source.Live ? "File" : "Stale");
+            foreach (var node in live)
+            {
+                if (node.HasWarning || !node.Rules || !string.Equals(node.Rules.OwnerObjectId, node.LayoutId, StringComparison.OrdinalIgnoreCase)) continue;
+                var reader = new ReferenceFields(game.GameId);
+                reader.Read(node.Rules, new UsageContext { SceneGuid = node.SceneGuid, OwnerId = node.LayoutId });
+                foreach (var row in reader.Rows) Add(row, node.NodeId, node.Rules, "Live");
+            }
+            foreach (var group in links.GroupBy(l => l.OriginalId).Where(g => g.Count() > 1))
+            {
+                var used = new HashSet<string>();
+                foreach (var link in group)
+                {
+                    var row = link.Row;
+                    string key = $"{group.Key}@{row.Context.SceneGuid}/{row.Context.OwnerId}/{row.Location.Source}/{row.Location.Trigger}";
+                    // Corrupt duplicate bindings can even share the same rule and step ordinals.
+                    // Disambiguate only the UI key and keep every conflicting port read-only.
+                    string prefix = key;
+                    int suffix = 1;
+                    while (!used.Add(key)) key = $"{prefix}/{++suffix}";
+                    link.Edge = new CanvasEdge(key, link.Edge.From, link.Edge.To, CanvasEdgeKind.Gameplay);
+                    link.Problem = "Duplicate link ID";
+                    link.Port = default;
+                }
+            }
+            return links.OrderBy(l => l.Row.Location.Trigger).ThenBy(l => l.Row.Context.RuleOrdinal)
+                .ThenBy(l => l.Row.Context.StepOrdinal).ThenBy(l => l.Edge.EdgeId, StringComparer.Ordinal).ToArray();
+        }
+
+        // Connection commands only operate on assigned live ports.
+        public static IEnumerable<(GameplayPort Port, CanvasEdge Edge)> Project(IEnumerable<ObjectGraphNode> objects,
+            CanvasWorkspace workspace) => Merge(objects.ToArray(), workspace, new UsageIndex())
+                .Where(link => link.Port.Set && link.Row.Error == null)
+                .Select(link => (link.Port, link.Edge));
     }
 }
