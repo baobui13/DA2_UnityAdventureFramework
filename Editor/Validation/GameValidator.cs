@@ -81,6 +81,7 @@ namespace DA2.AdventureFramework.Editor
             var paths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             var scenes = new HashSet<SceneId>();
             var objectIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var destinations = new Dictionary<SceneId, Dictionary<string, string>>();
             var animationCues = new Dictionary<SceneId, Dictionary<string, HashSet<string>>>();
             var objects = new Dictionary<string, ObjectStateDefinition>(StringComparer.OrdinalIgnoreCase);
             var rules = new List<(ObjectRuleSet Set, string Owner, SceneId Scene, string Locator)>();
@@ -116,7 +117,12 @@ namespace DA2.AdventureFramework.Editor
 
                 var cues = new Dictionary<string, HashSet<string>>(StringComparer.OrdinalIgnoreCase);
                 animationCues.TryAdd(entry.SceneId, cues);
-                Inspect(path, requireSavedScenes, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, cues, collectScene));
+                Inspect(path, requireSavedScenes, report, scene => ScanGameplay(scene, entry.SceneId, report, objectIds, objects, rules, cues, metadata =>
+                {
+                    destinations[entry.SceneId] = SavedSceneScanner.Points(metadata, error =>
+                        report.Error("SCENE_POINT_INVALID", "Scene", id, path, error));
+                    collectScene?.Invoke(metadata);
+                }));
             }
 
             foreach (string path in included)
@@ -155,7 +161,7 @@ namespace DA2.AdventureFramework.Editor
             var migrations = SaveCompatibilityValidator.Check(game, catalog, report, dialogues.Definitions);
             var audioCues = AudioValidation.Check(config ? config.Audio : null, scenes, report);
             foreach (var rule in rules)
-                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], audioCues, report, dialogues);
+                RuleReferenceValidator.Validate(rule.Set, rule.Owner, rule.Scene, rule.Locator, catalog, objectIds, animationCues[rule.Scene], audioCues, report, dialogues, destinations);
             if (!report.HasErrors)
                 collectDefinitions?.Invoke(objects.Values, rules.Select(rule => rule.Set), migrations);
             return report;

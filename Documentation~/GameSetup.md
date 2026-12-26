@@ -32,3 +32,12 @@ Choose a template before creation. Both interactive templates require the camera
 - **NPC Dialogue** — click Guide, finish the conversation and click Guide again.
 
 Repair restores setup structure only. If creation stopped halfway through a template, keep the reported files for inspection and create a fresh copy under a new name to get all rules.
+
+## Choose where a door leads
+
+1. In the destination scene, create a Transform under the inactive Gameplay root for each camera view. Position and rotate it in world space. Keep anchors outside the camera and player hierarchies.
+2. Select **Adventure Scene Entry** and add a **Destination Point** with **+**. Give it a label such as West and assign **Camera Anchor**. If the scene has a **Player Root**, also assign a **Spawn Anchor** on every point. The player moves first, followed by the camera. Scale and camera lens settings stay unchanged.
+3. Save the scene. In the source object's Canvas rule, put **LoadScene** last, link the destination scene and click **Point**. Pick the label and ID for this door. **Default** keeps the authored pose. Same-scene actions accept only Default.
+4. Save and regenerate the Game Catalog before Preview or Build. Existing scenes and rules without points use Default. Regenerate older catalogs once for the new fingerprint.
+
+Renaming or reordering points preserves IDs. Changing the scene through its link resets the point in the same Undo step. For bulk Replace, select Default first and choose a point after replacing the scene. If a point disappears, the picker retains the broken ID until you repair it. Select its destination in Scene Details to inspect the Entry. Save slots do not replay door poses.

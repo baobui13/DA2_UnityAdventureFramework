@@ -9,7 +9,8 @@ namespace DA2.AdventureFramework.Editor
         internal static void Validate(ObjectRuleSet set, string owner, SceneId source, string bindingLocator,
             StateCatalog catalog, HashSet<string> objectIds,
             Dictionary<string, HashSet<string>> animationCues, IReadOnlyDictionary<string, AudioCue> audioCues,
-            ValidationReport report, DialogueValidator dialogues)
+            ValidationReport report, DialogueValidator dialogues,
+            Dictionary<SceneId, Dictionary<string, string>> destinations)
         {
             string path = AssetDatabase.GetAssetPath(set);
             if (!string.Equals(owner, set.OwnerObjectId, StringComparison.OrdinalIgnoreCase) || !objectIds.Contains(owner))
@@ -69,6 +70,11 @@ namespace DA2.AdventureFramework.Editor
                             InvalidOperand($"Action {action?.ActionId} needs a unique ID.");
                         else if (action.Kind == ActionKind.StartDialogue)
                             dialogues.CheckStart(rule, action, index == rule.Actions.Count - 1, owner, path);
+                        else if (action.Kind == ActionKind.LoadScene && action.Args.DestinationPointId.Length != 0 &&
+                            (action.Args.Scene == source || !destinations.TryGetValue(action.Args.Scene, out var points) ||
+                             !points.ContainsKey(action.Args.DestinationPointId)))
+                            InvalidOperand($"Scene {source}, owner {owner}, rule {rule.RuleId}, action {action.ActionId} · " +
+                                $"args.destinationPointId '{action.Args.DestinationPointId}' is invalid for scene {action.Args.Scene}.");
                         else if (!ValidAction(action, owner, catalog, objectIds, index == rule.Actions.Count - 1, changesScene))
                             InvalidOperand($"Action {action.ActionId} has an invalid operand, type, quantity or position.");
                         else if (action.Kind == ActionKind.PlayAnimation &&

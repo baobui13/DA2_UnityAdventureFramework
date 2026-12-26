@@ -206,6 +206,7 @@ namespace DA2.AdventureFramework
             {
                 try
                 {
+                    var arrival = reuse ? null : target.ResolveArrival(plan?.DestinationPointId);
                     if (!reuse && source?.Root)
                     {
                         bootstrap.ReleaseSceneAnimation();
@@ -213,9 +214,12 @@ namespace DA2.AdventureFramework
                     }
                     if (!MakeActive(target.Scene))
                         throw new InvalidOperationException("Unity rejected the destination active scene.");
+                    arrival?.Apply();
                     target.Root.SetActive(true);
                     if (!target.IsReady || (CheckReadiness != null && !CheckReadiness(target.Scene)) || !target.IsReady)
                         throw new InvalidOperationException("Destination readiness check failed.");
+                    if (arrival.HasValue && !arrival.Value.IsReady)
+                        throw new InvalidOperationException("Destination point changed during activation.");
                     bootstrap.StageInteractionScene(target.Camera, target.Registry, layers);
                     current = target;
                     if (plan == null)

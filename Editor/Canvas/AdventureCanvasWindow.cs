@@ -1272,7 +1272,7 @@ namespace DA2.AdventureFramework.Editor
                     if (string.Equals(node.Rules.OwnerObjectId, node.LayoutId, StringComparison.OrdinalIgnoreCase))
                         RuleInspector.Draw(inspector, node.Rules, RefreshObjects, DrawRulePort, workspace.Game?.ContentConfig,
                             find: ShowRuleUsages, index: Usages, scan: ScanUsages, relations: ShowRelations,
-                            scene: SceneForRules(AssetDatabase.AssetPathToGUID(node.Target.scene.path)));
+                            scene: SceneForRules(AssetDatabase.AssetPathToGUID(node.Target.scene.path)), game: workspace.Game);
                     else
                         inspector.Add(new HelpBox("This ruleset belongs to a different Adventure Object.", HelpBoxMessageType.Error));
                 }
@@ -1365,6 +1365,8 @@ namespace DA2.AdventureFramework.Editor
             inspector.Clear();
             Note($"Edit {port.Destination} link · {port.Set.name} · {port.Set.OwnerObjectId}");
             Note($"Rule {port.RuleId} · {(port.IsCondition ? "Condition" : "Action")} {port.MemberId} → {port.Original}");
+            if (port.Destination == CanvasNodeKind.Scene)
+                Note("Changing the scene resets its destination point to Default.");
             if (port.IsCondition && rule.Conditions.Count == 1)
                 Note("Deleting the last condition makes this rule unconditional.");
             if (!port.IsCondition && rule.Actions.Count == 1)

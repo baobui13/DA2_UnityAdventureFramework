@@ -205,7 +205,7 @@ namespace DA2.AdventureFramework.Editor
                 using var buffer = new MemoryStream();
                 using var writer = new BinaryWriter(buffer, Encoding.UTF8);
                 writer.Write(GameCatalog.CurrentSchema);
-                writer.Write("gameplay-scene-v2");
+                writer.Write("gameplay-scene-v3");
                 writer.Write(game.GameId.ToString());
                 writer.Write(game.ContentVersion);
                 writer.Write(game.DisplayName ?? "");

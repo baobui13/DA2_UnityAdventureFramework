@@ -88,6 +88,31 @@ namespace DA2.AdventureFramework.Runtime.Tests
         }
 
         [Test]
+        public void DestinationPointIsCapturedOnlyWhenChangingScenes()
+        {
+            var runner = new InteractionRunner(state);
+            long epoch = state.Gate.Read().SceneEpoch;
+            var request = new InteractionRequest("door", InteractionTrigger.Click, null, epoch);
+            TriggerBinding Load(SceneId scene, string point) => new(InteractionTrigger.Click, null,
+                Rule("enter", new RuleAction("visit", ActionKind.LoadScene, new ActionArgs(scene: scene, destinationPointId: point))));
+            var set = Rules("door", Load(kitchen, "west"));
+            try
+            {
+                Assert.AreEqual(InteractionStatus.Failed, runner.TryInteract(request, set).Status);
+                Write(set, "door", Load(kitchen, ""));
+                Assert.AreEqual(InteractionStatus.Committed, runner.TryInteract(request, set).Status);
+                Assert.AreEqual(epoch, state.Gate.Read().SceneEpoch);
+                Write(set, "door", Load(garden, "west"));
+                var plan = runner.TryInteract(request, set);
+                Write(set, "door", Load(garden, "east"));
+                Assert.AreEqual(InteractionStatus.Accepted, plan.Status);
+                Assert.AreEqual("west", plan.DestinationPointId);
+                runner.CompleteTransition(plan, false);
+            }
+            finally { Object.DestroyImmediate(set); }
+        }
+
+        [Test]
         public void FirstMatchKeepsTheGateAndRollsBackWhenTheLastActionFails()
         {
             var set = Rules("door", new TriggerBinding(InteractionTrigger.Click, "Closed",

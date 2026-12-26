@@ -24,7 +24,7 @@ namespace DA2.AdventureFramework.Editor
             Func<GameplayPort, VisualElement> portView, ContentConfig content, string focusRule = null,
             Action<UsageRow> find = null, FieldLocator? focus = null, UsageIndex index = null,
             Action scan = null, Action<UsageRow> relations = null, SceneId scene = default,
-            Action<FieldLocator> remember = null)
+            Action<FieldLocator> remember = null, GameConfig game = null)
         {
             var editor = new VisualElement { name = "rule-inspector" };
             host.Add(editor);
@@ -199,6 +199,7 @@ namespace DA2.AdventureFramework.Editor
                             var member = At(item.FindPropertyRelative("actions"), actionIndex);
                             member.FindPropertyRelative("kind").intValue = (int)(ActionKind)evt.newValue;
                             member.FindPropertyRelative("args").FindPropertyRelative("operand").stringValue = string.Empty;
+                            member.FindPropertyRelative("args.destinationPointId").stringValue = string.Empty;
                             member.FindPropertyRelative("args").FindPropertyRelative("scene").FindPropertyRelative("value").stringValue = string.Empty;
                         }));
 
@@ -226,7 +227,9 @@ namespace DA2.AdventureFramework.Editor
                                 actionPanel.Add(open);
                                 break;
                             case ActionKind.LoadScene:
-                                actionPanel.Add(portView(new GameplayPort(set, ruleId, actionId, CanvasNodeKind.Scene)));
+                                var port = new GameplayPort(set, ruleId, actionId, CanvasNodeKind.Scene);
+                                actionPanel.Add(portView(port));
+                                PointPicker(actionPanel, port, game, scene, args.FindPropertyRelative("destinationPointId").stringValue, refresh);
                                 break;
                             case ActionKind.SetObjectState:
                             case ActionKind.PlayAnimation:
@@ -267,6 +270,7 @@ namespace DA2.AdventureFramework.Editor
                         var args = action.FindPropertyRelative("args");
                         args.FindPropertyRelative("text").stringValue = string.Empty;
                         args.FindPropertyRelative("operand").stringValue = string.Empty;
+                        args.FindPropertyRelative("destinationPointId").stringValue = string.Empty;
                         args.FindPropertyRelative("quantity").intValue = 1;
                         args.FindPropertyRelative("scene").FindPropertyRelative("value").stringValue = string.Empty;
                     }));
@@ -275,6 +279,37 @@ namespace DA2.AdventureFramework.Editor
                     root => RuleAuthoring.AddRule(At(root, triggerIndex).FindPropertyRelative("rules")), refresh));
             }
             editor.Bind(serialized);
+        }
+
+        static void PointPicker(VisualElement panel, GameplayPort port, GameConfig game, SceneId source,
+            string current, Action refresh)
+        {
+            var choices = new VisualElement();
+            void Select(string id)
+            {
+                try { RuleAuthoring.SetPoint(port, game, source, id); refresh(); }
+                catch (Exception error) { choices.Add(new HelpBox(error.Message, HelpBoxMessageType.Error)); }
+            }
+            void Show()
+            {
+                choices.Clear();
+                choices.Add(new Button(() => Select("")) { text = "Default · authored pose" });
+                try
+                {
+                    SceneId.TryParse(port.Original, out var destination);
+                    var options = RuleAuthoring.PointOptions(game, source, destination);
+                    if (!string.IsNullOrEmpty(current) && !options.ContainsKey(current))
+                        choices.Add(new HelpBox("Invalid point · " + current, HelpBoxMessageType.Warning));
+                    foreach (var pair in options)
+                        choices.Add(new Button(() => Select(pair.Key)) { text =
+                            (pair.Key == current ? "✓ " : "") + pair.Value + " · " + pair.Key, tooltip = pair.Key });
+                }
+                catch (Exception error) { choices.Add(new HelpBox(error.Message, HelpBoxMessageType.Error)); }
+            }
+            panel.Add(new Button(Show) { name = "pick-destination", text = "Point · " +
+                (string.IsNullOrEmpty(current) ? "Default" : current) });
+            panel.Add(choices);
+            panel.Add(new Label("Changing the scene resets the point to Default.") { style = { whiteSpace = WhiteSpace.Normal } });
         }
 
         static void ShowFlow(ObjectRuleSet set, InteractionTrigger trigger, SceneId scene, Foldout panel, Action<FieldLocator> remember)

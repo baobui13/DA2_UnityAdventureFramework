@@ -29,6 +29,7 @@ namespace DA2.AdventureFramework
         public string ActionId { get; }
         public string Diagnostic { get; }
         public SceneId Destination { get; }
+        public string DestinationPointId { get; }
         public SessionSnapshot Candidate => Draft?.Preview();
         internal string TargetId { get; }
         internal SessionDraft Draft { get; }
@@ -38,7 +39,7 @@ namespace DA2.AdventureFramework
 
         internal InteractionResult(InteractionStatus status, string ruleId = null, string actionId = null,
             string diagnostic = null, SessionDraft draft = null, IReadOnlyList<RuleAction> cues = null, string targetId = null, DialogueGraph dialogue = null,
-            InteractionRequest request = default)
+            InteractionRequest request = default, string destinationPointId = "")
         {
             Status = status;
             RuleId = ruleId;
@@ -50,6 +51,7 @@ namespace DA2.AdventureFramework
             Request = request;
             TargetId = targetId;
             Destination = draft?.SceneId ?? default;
+            DestinationPointId = destinationPointId;
         }
     }
 
@@ -262,6 +264,8 @@ namespace DA2.AdventureFramework
                     return Error(rule.RuleId, action?.ActionId, "Action IDs must be present and unique in the rule.");
 
                 var args = action.Args;
+                if (action.Kind == ActionKind.LoadScene && args.Scene == source && args.DestinationPointId.Length != 0)
+                    return Error(rule.RuleId, action.ActionId, "Same-scene actions require the default point.");
                 StateMutation result = action.Kind switch
                 {
                     ActionKind.StartDialogue when index == rule.Actions.Count - 1 &&
@@ -286,7 +290,8 @@ namespace DA2.AdventureFramework
                         return Error(rule.RuleId, cue.ActionId, "Only global audio can accompany a scene transition.");
 
             return new InteractionResult(transition ? InteractionStatus.Accepted : InteractionStatus.Committed, rule.RuleId,
-                draft: draft, cues: cues.AsReadOnly(), targetId: owner, dialogue: graph, request: request);
+                draft: draft, cues: cues.AsReadOnly(), targetId: owner, dialogue: graph, request: request,
+                destinationPointId: transition ? rule.Actions[rule.Actions.Count - 1].Args.DestinationPointId : "");
         }
 
         internal static StateMutation ApplyMutation(SessionDraft draft, string owner, RuleAction action)

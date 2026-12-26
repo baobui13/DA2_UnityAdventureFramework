@@ -58,6 +58,48 @@ namespace DA2.AdventureFramework.Editor
             return set;
         }
 
+        internal static Dictionary<string, string> PointOptions(GameConfig game, SceneId source, SceneId destination)
+        {
+            var options = new Dictionary<string, string>();
+            if (!game || !source.IsValid || !destination.IsValid || source == destination) return options;
+            var matches = game.Scenes.Where(r => r?.SceneId == destination).ToArray();
+            if (matches.Length != 1) return options;
+            string path = AssetDatabase.GUIDToAssetPath(matches[0].UnityGuid);
+            if (!AssetDatabase.LoadAssetAtPath<SceneAsset>(path)) return options;
+            SavedSceneScanner.Inspect(path, false, scene =>
+            {
+                var entries = scene.GetRootGameObjects().SelectMany(o =>
+                    o.GetComponentsInChildren<AdventureSceneEntry>(true)).ToArray();
+                if (entries.Length == 1 && entries[0].SceneId == destination)
+                    options = SavedSceneScanner.Points(entries[0]);
+            });
+            return options;
+        }
+
+        internal static bool SetPoint(GameplayPort port, GameConfig game, SceneId source, string id)
+        {
+            if (!port.Set || EditorApplication.isPlayingOrWillChangePlaymode || !AssetDatabase.IsOpenForEdit(port.Set) ||
+                port.Destination != CanvasNodeKind.Scene || id == null) return false;
+            if (id.Length > 0 && (!SceneId.TryParse(port.Original, out var target) ||
+                !PointOptions(game, source, target).ContainsKey(id))) return false;
+            using var data = new SerializedObject(port.Set);
+            var scene = port.Find(data.FindProperty("triggerBindings"));
+            if (scene == null) return false;
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName("Choose Destination Point");
+            PointField(scene).stringValue = id;
+            if (!data.ApplyModifiedProperties()) return false;
+            ReferenceChangeCommand.Protect(port.Set);
+            return true;
+        }
+
+        internal static SerializedProperty PointField(SerializedProperty sceneValue)
+        {
+            const string suffix = "scene.value";
+            string path = sceneValue.propertyPath;
+            return sceneValue.serializedObject.FindProperty(path[..^suffix.Length] + "destinationPointId");
+        }
+
         public static string NewId() => Guid.NewGuid().ToString("N");
 
         public static void Edit(ObjectRuleSet set, string label, System.Action<SerializedProperty> edit)

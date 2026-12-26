@@ -103,6 +103,10 @@ namespace DA2.AdventureFramework.Editor
                 devices.Add(new Device("Scene Entry", entry, entry.SceneId.ToString()));
                 var root = entry.GameplayRoot;
                 if (!root || root.scene != scene) continue;
+                var points = SavedSceneScanner.Points(entry, issue => devices.Add(new Device("Destination error", entry, issue)));
+                if (entry.Points.Count == 0) devices.Add(new Device("Destination", entry, "Default only"));
+                foreach (var point in points)
+                    devices.Add(new Device("Destination", entry, point.Value + " · " + point.Key));
                 devices.Add(new Device("Gameplay root", root.transform, root.activeSelf ? "Active" : "Inactive"));
                 var (cameras, listeners) = GameplaySceneSource.Devices(root);
                 foreach (var camera in cameras)

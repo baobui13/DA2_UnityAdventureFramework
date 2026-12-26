@@ -50,6 +50,7 @@ namespace DA2.AdventureFramework
         [SerializeField] private ObjectStateKey objectState;
         [SerializeField] private string text;
         [SerializeField] private SceneId scene;
+        [SerializeField] private string destinationPointId;
         [SerializeField] private bool globalAfterTransition;
 
         public string Operand => operand;
@@ -58,11 +59,12 @@ namespace DA2.AdventureFramework
         public ObjectStateKey ObjectState => objectState;
         public string Text => text;
         public SceneId Scene => scene;
+        public string DestinationPointId => destinationPointId ?? string.Empty;
         public bool GlobalAfterTransition => globalAfterTransition;
 
         public ActionArgs(string operand = null, int quantity = 1, StateValue value = default,
             ObjectStateKey objectState = default, string text = null, SceneId scene = default,
-            bool globalAfterTransition = false)
+            bool globalAfterTransition = false, string destinationPointId = null)
         {
             this.operand = operand;
             this.quantity = quantity;
@@ -70,6 +72,7 @@ namespace DA2.AdventureFramework
             this.objectState = objectState;
             this.text = text;
             this.scene = scene;
+            this.destinationPointId = destinationPointId;
             this.globalAfterTransition = globalAfterTransition;
         }
     }

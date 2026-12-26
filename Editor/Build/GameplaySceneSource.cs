@@ -18,6 +18,15 @@ namespace DA2.AdventureFramework.Editor
 
             // Use hierarchy positions for scene references. Instance IDs change on each preview load.
             WriteComponent(writer, entry);
+            WriteComponent(writer, entry.PlayerRoot);
+            writer.Write(entry.Points.Count);
+            foreach (var point in entry.Points)
+            {
+                writer.Write(point?.Id ?? "");
+                writer.Write(point?.Label ?? "");
+                WriteAnchor(writer, point?.CameraAnchor);
+                WriteAnchor(writer, point?.SpawnAnchor);
+            }
             writer.Write(entry.Bindings.Count);
             foreach (var binding in entry.Bindings)
             {
@@ -116,6 +125,20 @@ namespace DA2.AdventureFramework.Editor
                 WriteComponent(writer, target);
                 writer.Write(target && enabled(target));
             }
+        }
+
+        private static void WriteAnchor(BinaryWriter writer, Transform anchor)
+        {
+            WriteComponent(writer, anchor);
+            if (!anchor) return;
+            anchor.GetPositionAndRotation(out var position, out var rotation);
+            writer.Write(position.x);
+            writer.Write(position.y);
+            writer.Write(position.z);
+            writer.Write(rotation.x);
+            writer.Write(rotation.y);
+            writer.Write(rotation.z);
+            writer.Write(rotation.w);
         }
 
         private static void WriteComponent(BinaryWriter writer, Component component)

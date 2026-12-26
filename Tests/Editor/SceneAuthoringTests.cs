@@ -749,6 +749,53 @@ namespace DA2.AdventureFramework.Editor.Tests
         }
 
         [Test]
+        public void DestinationPointsKeepIdentityAndRejectInvalidAnchors()
+        {
+            GameplaySceneCommands.Register(game, kitchen);
+            var scene = Open(kitchen);
+            var root = ObjectFactory.CreateGameObject(scene, HideFlags.None, "Root");
+            var camera = ObjectFactory.CreateGameObject(scene, HideFlags.None, "Camera", typeof(Camera), typeof(AudioListener));
+            var anchor = ObjectFactory.CreateGameObject(scene, HideFlags.None, "West").transform;
+            anchor.SetParent(root.transform);
+            GameplaySceneCommands.Setup(game, kitchen, root);
+            var entry = scene.GetRootGameObjects().Select(o => o.GetComponent<AdventureSceneEntry>()).Single(e => e);
+            Assert.That(entry.Points, Is.Empty);
+            Assert.That(JsonUtility.FromJson<ActionArgs>("{}").DestinationPointId, Is.Empty);
+            using var data = new SerializedObject(entry);
+            var points = data.FindProperty("points");
+            var west = SceneEntryInspector.AddPoint(points);
+            string id = west.FindPropertyRelative("id").stringValue;
+            west.FindPropertyRelative("cameraAnchor").objectReferenceValue = anchor;
+            SceneEntryInspector.AddPoint(points);
+            data.ApplyModifiedProperties();
+            Assert.That(entry.PointError(1, camera.transform), Does.Contain("cameraAnchor"));
+            Undo.IncrementCurrentGroup();
+            points.GetArrayElementAtIndex(0).FindPropertyRelative("label").stringValue = "Renamed";
+            points.MoveArrayElement(0, 1);
+            data.ApplyModifiedProperties();
+            Assert.That(entry.Points[1].Id, Is.EqualTo(id));
+            Assert.That(entry.PointError(1, camera.transform), Is.Null);
+            Undo.PerformUndo();
+            Assert.That(entry.Points[0].Id, Is.EqualTo(id));
+            data.Update();
+            points.GetArrayElementAtIndex(1).FindPropertyRelative("id").stringValue = id;
+            data.ApplyModifiedProperties();
+            Assert.That(entry.PointError(0, camera.transform), Does.Contain("id"));
+            points.arraySize = 1;
+            data.FindProperty("playerRoot").objectReferenceValue = camera.transform;
+            data.ApplyModifiedProperties();
+            Assert.That(entry.PlayerError(camera.transform), Is.Not.Null);
+            data.FindProperty("playerRoot").objectReferenceValue = anchor;
+            data.ApplyModifiedProperties();
+            Assert.That(entry.PointError(0, camera.transform), Is.Not.Null);
+            data.FindProperty("playerRoot").objectReferenceValue = null;
+            data.ApplyModifiedProperties();
+            anchor.SetParent(null);
+            SceneManager.MoveGameObjectToScene(anchor.gameObject, Open(garden));
+            Assert.That(entry.PointError(0, camera.transform), Does.Contain("cameraAnchor"));
+        }
+
+        [Test]
         public void SetupGroupsBindingsAndPersistsInactiveRootWithUndoableArtMode()
         {
             var registered = GameplaySceneCommands.Register(game, kitchen);

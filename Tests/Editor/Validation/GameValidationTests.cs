@@ -298,6 +298,93 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That((bool)playing.Invoke(null, null), Is.False);
         }
 
+        [Test, Explicit("Requires the pre-006 AdventurePuzzle assets in the consumer project.")]
+        public void LegacyAdventurePuzzleUsesDefaultDestination()
+        {
+            const string folder = "Assets/AdventurePuzzle/";
+            string path = folder + "Garden.unity";
+            Assert.That(File.ReadAllText(path), Does.Not.Contain("points:"));
+            Assert.That(File.ReadAllText(folder + "BackDoor.asset"), Does.Not.Contain("destinationPointId:"));
+            var door = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "BackDoor.asset");
+            var load = door.TriggerBindings.SelectMany(t => t.Rules).SelectMany(r => r.Actions)
+                .Single(a => a.Kind == ActionKind.LoadScene);
+            Assert.That(load.Args.DestinationPointId, Is.Empty);
+            SavedSceneScanner.Inspect(path, true, scene =>
+            {
+                var entry = scene.GetRootGameObjects().Select(o => o.GetComponent<AdventureSceneEntry>()).Single(e => e);
+                Assert.That(entry.SceneId, Is.EqualTo(load.Args.Scene));
+                Assert.That(entry.Points, Is.Empty);
+                Assert.IsFalse(entry.PlayerRoot);
+            });
+        }
+
+        [Test]
+        public void DestinationPointsResolveClosedScenesAndInvalidateGeneratedCatalog()
+        {
+            var garden = EditorSceneManager.OpenScene(paths[2], OpenSceneMode.Additive);
+            var entry = garden.GetRootGameObjects().Select(o => o.GetComponent<AdventureSceneEntry>()).Single(e => e);
+            var anchor = ObjectFactory.CreateGameObject(garden, HideFlags.None, "West").transform;
+            anchor.SetParent(entry.GameplayRoot.transform);
+            using var data = new SerializedObject(entry);
+            var point = SceneEntryInspector.AddPoint(data.FindProperty("points"));
+            string id = point.FindPropertyRelative("id").stringValue;
+            point.FindPropertyRelative("cameraAnchor").objectReferenceValue = anchor;
+            data.ApplyModifiedProperties();
+            Assert.That(EditorSceneManager.SaveScene(garden), Is.True);
+            EditorSceneManager.CloseScene(garden, true);
+            var door = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BackDoor.asset");
+            var rule = door.TriggerBindings[0].Rules[0];
+            var action = rule.Actions[2];
+            var port = new GameplayPort(door, rule.RuleId, action.ActionId, CanvasNodeKind.Scene);
+            RuleAuthoring.Edit(door, "Choose West", triggers =>
+                RuleAuthoring.PointField(port.Find(triggers)).stringValue = id);
+            AssertValid(GameCatalogCompiler.Generate(game));
+            using var config = new SerializedObject(game);
+            config.FindProperty("scenes").MoveArrayElement(0, 1);
+            config.ApplyModifiedProperties();
+            AssetDatabase.SaveAssetIfDirty(game);
+            AssertValid(GameCatalogCompiler.Verify(game, paths, out _));
+            string moved = folder + "/Courtyard.unity";
+            Assert.That(AssetDatabase.MoveAsset(paths[2], moved), Is.Empty);
+            paths[2] = moved;
+            AssertValid(GameCatalogCompiler.Generate(game));
+            garden = EditorSceneManager.OpenScene(paths[2], OpenSceneMode.Additive);
+            entry = garden.GetRootGameObjects().Select(o => o.GetComponent<AdventureSceneEntry>()).Single(e => e);
+            entry.Points[0].CameraAnchor.position += Vector3.right;
+            EditorSceneManager.MarkSceneDirty(garden);
+            Assert.That(EditorSceneManager.SaveScene(garden), Is.True);
+            Assert.That(GameCatalogCompiler.Verify(game, paths, out _).Diagnostics.Select(d => d.Code), Contains.Item("CATALOG_STALE"));
+            using var changed = new SerializedObject(entry);
+            changed.FindProperty("points").arraySize = 0;
+            changed.ApplyModifiedProperties();
+            Assert.That(EditorSceneManager.SaveScene(garden), Is.True);
+            EditorSceneManager.CloseScene(garden, true);
+            string output = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "Invalid.x86_64");
+            try
+            {
+                var build = AdventurePlayerBuild.Build(game, new BuildPlayerOptions
+                    { target = BuildTarget.StandaloneLinux64, scenes = paths, locationPathName = output });
+                Assert.That(build.Diagnostics.Any(d => d.Message.Contains("destinationPointId")), Is.True);
+                Assert.IsFalse(File.Exists(output));
+                Assert.That(File.ReadAllText(output + ".adventure-build.json"), Does.Contain("ValidationFailed"));
+            }
+            finally
+            {
+                if (Directory.Exists(Path.GetDirectoryName(output))) Directory.Delete(Path.GetDirectoryName(output), true);
+            }
+            foreach (var report in new[] { GameCatalogCompiler.Generate(game), GameCatalogCompiler.Verify(game, paths, out _),
+                         GameValidator.Validate(game, paths) })
+            {
+                Assert.That(report.HasErrors, Is.True);
+                Assert.That(report.Diagnostics.Any(d => d.Message.Contains(action.ActionId) &&
+                    d.Message.Contains("destinationPointId") && d.Message.Contains(id)), Is.True);
+            }
+            RuleAuthoring.Edit(door, "Disable", triggers => triggers.GetArrayElementAtIndex(0)
+                .FindPropertyRelative("rules").GetArrayElementAtIndex(0).FindPropertyRelative("enabled").boolValue = false);
+            var disabled = GameValidator.Validate(game).Diagnostics.Single(d => d.Message.Contains("destinationPointId"));
+            Assert.That(disabled.Severity, Is.EqualTo(AdventureSeverity.Warning));
+        }
+
         [Test]
         public void TypedRuleReferencesAreValidatedAcrossClosedScenes()
         {

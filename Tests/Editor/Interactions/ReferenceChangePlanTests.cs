@@ -62,6 +62,61 @@ namespace DA2.AdventureFramework.Editor.Tests
     internal sealed class ReferenceChangePlanTests : ReferenceChangeFixture
     {
         [Test]
+        public void DestinationPickerKeepsLocalIdsScopedAcrossReorderReplaceAndUndo()
+        {
+            var set = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BackDoor.asset");
+            var garden = game.Scenes[1];
+            var scene = EditorSceneManager.OpenScene(folder + "/Garden.unity", OpenSceneMode.Additive);
+            var entry = scene.GetRootGameObjects().Select(o => o.GetComponent<AdventureSceneEntry>()).Single(e => e);
+            var east = ObjectFactory.CreateGameObject(scene, HideFlags.None, "East");
+            east.transform.SetParent(entry.GameplayRoot.transform);
+            using var data = new SerializedObject(entry);
+            var point = SceneEntryInspector.AddPoint(data.FindProperty("points"));
+            point.FindPropertyRelative("label").stringValue = "East";
+            point.FindPropertyRelative("cameraAnchor").objectReferenceValue = east.transform;
+            string id = point.FindPropertyRelative("id").stringValue;
+            data.ApplyModifiedProperties();
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            EditorSceneManager.CloseScene(scene, true);
+            var options = RuleAuthoring.PointOptions(game, game.EntrySceneId, garden.SceneId);
+            Assert.That(options[id], Is.EqualTo("East"));
+            Assert.That(RuleAuthoring.PointOptions(game, garden.SceneId, garden.SceneId), Is.Empty);
+            Assert.That(SceneDetails.Read(workspace, garden.UnityGuid).Devices.Any(d =>
+                d.Kind == "Destination" && d.Status.Contains("East")), Is.True);
+
+            var rule = set.TriggerBindings[0].Rules[0];
+            string actionId = rule.Actions[2].ActionId;
+            GameplayPort Port() => new(set, rule.RuleId, actionId, CanvasNodeKind.Scene);
+            var original = Port();
+            Assert.That(RuleAuthoring.SetPoint(original, game, game.EntrySceneId, id), Is.True);
+            Assert.That(RuleAuthoring.SetPoint(original, game, game.EntrySceneId, ""), Is.False);
+            Assert.That(RuleAuthoring.SetPoint(Port(), game, game.EntrySceneId, "missing"), Is.False);
+            var scan = ReferenceChangePlan.Scan(workspace);
+            var key = new ReferenceKey(game.GameId, ReferenceKind.Scene, garden.SceneId.ToString());
+            var row = scan.Find(key).Single(r => r.Location.MemberId == actionId);
+            var plan = ReferenceChangePlan.Prepare(workspace, scan, key, game.EntrySceneId.ToString(), selected: new[] { row.Location });
+            Assert.That(plan.Blocker, Does.Contain("point"));
+            Assert.That(RuleAuthoring.SetPoint(Port(), game, game.EntrySceneId, ""), Is.True);
+            scan = ReferenceChangePlan.Scan(workspace);
+            plan = ReferenceChangePlan.Prepare(workspace, scan, key, game.EntrySceneId.ToString(), selected: new[] { row.Location });
+            Assert.That(plan.Blocker, Is.Null);
+            Assert.That(ReferenceChangeCommand.Apply(plan, false).Status, Is.EqualTo(CommandStatus.Success));
+            Assert.That(set.TriggerBindings[0].Rules[0].Actions[2].Args.Scene, Is.EqualTo(game.EntrySceneId));
+            Undo.PerformUndo();
+            Assert.That(RuleAuthoring.SetPoint(Port(), game, game.EntrySceneId, id), Is.True);
+            RuleAuthoring.Edit(set, "Move", triggers => triggers.GetArrayElementAtIndex(0)
+                .FindPropertyRelative("rules").GetArrayElementAtIndex(0).FindPropertyRelative("actions").MoveArrayElement(2, 1));
+            ActionArgs Args() => set.TriggerBindings[0].Rules[0].Actions[1].Args;
+            Assert.That(Args().DestinationPointId, Is.EqualTo(id));
+            Assert.That(GameplayLinks.Change(Port(), LinkDecision.Replace, game, game.EntrySceneId.ToString()).Status,
+                Is.EqualTo(CommandStatus.Success));
+            Assert.That(Args().DestinationPointId, Is.Empty);
+            Undo.PerformUndo();
+            Assert.That(Args().Scene, Is.EqualTo(garden.SceneId));
+            Assert.That(Args().DestinationPointId, Is.EqualTo(id));
+        }
+
+        [Test]
         public void MovingAnAnimationToAnObjectWithoutItsCueIsBlocked()
         {
             var set = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BackDoor.asset");

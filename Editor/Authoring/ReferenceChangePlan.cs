@@ -144,6 +144,9 @@ namespace DA2.AdventureFramework.Editor
         {
             var action = row.Location.Field.StartsWith("action.", StringComparison.Ordinal)
                 ? JsonUtility.FromJson<RuleAction>(row.Context.MemberSnapshot) : null;
+            if (before.Kind == ReferenceKind.Scene && action?.Kind == ActionKind.LoadScene &&
+                action.Args.DestinationPointId.Length > 0)
+                return "Select the default point before replacing a scene. Point IDs are local to each scene.";
             var condition = row.Location.Field == "condition.operand"
                 ? JsonUtility.FromJson<RuleCondition>(row.Context.MemberSnapshot) : null;
             if (before.Kind == ReferenceKind.Item && action != null &&

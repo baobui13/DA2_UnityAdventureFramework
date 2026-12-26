@@ -75,6 +75,49 @@ namespace DA2.AdventureFramework
             return true;
         }
 
+        internal readonly struct Arrival
+        {
+            readonly Transform camera, player;
+            readonly bool hasPlayer;
+            readonly Pose view, spawn;
+
+            internal Arrival(Transform camera, Transform player, DestinationPoint point)
+            {
+                this.camera = camera;
+                this.player = player;
+                hasPlayer = player;
+                view = new Pose(point.CameraAnchor.position, point.CameraAnchor.rotation);
+                spawn = player ? new Pose(point.SpawnAnchor.position, point.SpawnAnchor.rotation) : default;
+            }
+
+            internal void Apply()
+            {
+                if (player) player.SetPositionAndRotation(spawn.position, spawn.rotation);
+                camera.SetPositionAndRotation(view.position, view.rotation);
+            }
+
+            static bool Matches(Transform target, Pose pose) => target &&
+                Vector3.Distance(target.position, pose.position) <= .001f &&
+                Quaternion.Angle(target.rotation, pose.rotation) <= .1f;
+
+            internal bool IsReady => Matches(camera, view) && (!hasPlayer || Matches(player, spawn));
+        }
+
+        internal Arrival? ResolveArrival(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return null;
+            if (entry.PlayerError(Camera.transform) is string playerError)
+                throw new InvalidOperationException(playerError);
+            for (int i = 0; i < entry.Points.Count; i++)
+            {
+                if (entry.Points[i]?.Id != id) continue;
+                if (entry.PointError(i, Camera.transform) is string error)
+                    throw new InvalidOperationException($"Destination point {id} · {error}");
+                return new Arrival(Camera.transform, entry.PlayerRoot, entry.Points[i]);
+            }
+            throw new InvalidOperationException($"Destination point {id} was not found.");
+        }
+
         internal bool IsReady => Scene.IsValid() && Scene.isLoaded && SceneManager.GetActiveScene() == Scene &&
             Root && Root.activeInHierarchy && Camera && Camera.isActiveAndEnabled &&
             Root.GetComponentsInChildren<AudioListener>().Count(listener => listener.isActiveAndEnabled) == 1 &&

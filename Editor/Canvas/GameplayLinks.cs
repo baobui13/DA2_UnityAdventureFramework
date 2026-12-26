@@ -139,6 +139,8 @@ namespace DA2.AdventureFramework.Editor
                         game.Scenes.Count(r => r?.SceneId == scene) != 1)
                         return Reject("Choose one registered scene.", port.MemberId);
                     replacement = scene.ToString();
+                    if (replacement != port.Original)
+                        RuleAuthoring.PointField(field).stringValue = string.Empty;
                 }
                 else
                 {
