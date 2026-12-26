@@ -182,6 +182,43 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             Assert.That(workspace.TryGetObjectLayout(Kitchen, "Legacy", out var restored) && restored == child, Is.True);
         }
 
+        [UnityTest, Explicit("Requires an attached Editor window with graphics.")]
+        public IEnumerator MixedDragSkipsLockedNodeAndInspectorRejectsPosition()
+        {
+            RequireGraphics();
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, new FakeSceneCatalog());
+            workspace.SetLocked(new ICanvasNode[] { workspace.Find(Garden) }, true);
+            window.position = new Rect(40, 40, 950, 590);
+            window.Show();
+            yield return null;
+            yield return null;
+            var view = window.rootVisualElement.Q<CanvasViewport>();
+            view.SetView(Vector2.zero, 1);
+            yield return null;
+            Label Title(string key) => view.Query<Label>("node-title").ToList()
+                .Single(label => (label.parent.parent.userData as ICanvasNode)?.ViewKey == key);
+            var fixedRect = workspace.Find(Garden).Layout;
+            var original = workspace.Find(Kitchen).Layout;
+            Send(Title(Garden), EventType.MouseDown, Title(Garden).worldBound.center);
+            Assert.IsFalse(view.IsGesturing);
+            var position = window.rootVisualElement.Query<UnityEngine.UIElements.Vector2Field>().ToList()
+                .Single(f => f.label == "Canvas position");
+            Assert.IsFalse(position.enabledSelf);
+            Send(Title(Kitchen), EventType.MouseDown, Title(Kitchen).worldBound.center, true);
+            Assert.AreEqual(2, view.Selection.Count);
+            var point = Title(Kitchen).worldBound.center;
+            var delta = new Vector2(31, 25);
+            Send(Title(Kitchen), EventType.MouseDown, point);
+            Send(view, EventType.MouseDrag, point + delta);
+            Send(view, EventType.MouseUp, point + delta);
+            Assert.AreEqual(fixedRect, workspace.Find(Garden).Layout);
+            Assert.AreEqual(original.position + delta, workspace.Find(Kitchen).Layout.position);
+            Undo.PerformUndo();
+            Assert.AreEqual(original, workspace.Find(Kitchen).Layout);
+            Assert.IsTrue(workspace.IsLocked(workspace.Find(Garden).NodeId));
+        }
+
         [UnityTest, Explicit("Run this graphics case in its own Editor invocation.")]
         public IEnumerator CanvasWindowRoutesGesturesAndCommitsThreeNodesAsOneUndo()
         {
@@ -652,6 +689,111 @@ namespace DA2.AdventureFramework.Editor.Tests
                 Assert.That(button.parent.style.display.value, Is.EqualTo(scale < .75f ? DisplayStyle.None : DisplayStyle.Flex));
                 Assert.That(CanvasViewport.IndicatorSlots(new Vector2(120, 64), scale), Is.Zero);
             }
+        }
+    }
+}
+
+namespace DA2.AdventureFramework.Editor.Tests
+{
+    internal sealed class CanvasThumbnailTests : CanvasFixture
+    {
+        [Test]
+        public void PreviewCacheStopsAtTimeoutAndEvictsLeastRecentlyUsed()
+        {
+            var cache = new CanvasPreviewCache { Load = _ => null, Loading = _ => true };
+            cache.Get(game, 0, out bool pending);
+            Assert.IsTrue(pending);
+            cache.Get(game, 2, out pending);
+            Assert.IsFalse(pending);
+            cache.Get(game, 3, out _);
+            Assert.AreEqual(1, cache.Requests);
+            cache.Clear();
+            cache.Loading = _ => false;
+            var assets = new Texture2D[65];
+            for (int i = 0; i < assets.Length; i++)
+            {
+                assets[i] = new Texture2D(2, 2);
+                if (i == 0) AssetDatabase.CreateAsset(assets[i], folder + "/Icons.asset");
+                else AssetDatabase.AddObjectToAsset(assets[i], assets[0]);
+            }
+            AssetDatabase.SaveAssetIfDirty(assets[0]);
+            foreach (var asset in assets.Take(64)) cache.Get(asset, 4, out _);
+            cache.Get(assets[0], 4, out _);
+            cache.Get(assets[64], 4, out _);
+            Assert.AreEqual(64, cache.Count);
+            Assert.AreEqual(66, cache.Requests);
+            cache.Get(assets[1], 5, out _);
+            Assert.AreEqual(67, cache.Requests);
+
+            cache.Clear();
+            cache.Loading = _ => true;
+            foreach (var asset in assets) cache.Get(asset, 10, out _);
+            int requests = cache.Requests;
+            foreach (var asset in assets)
+            {
+                cache.Get(asset, 12, out pending, retryOnly: true);
+                Assert.IsFalse(pending, "Polling an evicted key must not restart its deadline.");
+            }
+            Assert.AreEqual(requests, cache.Requests);
+        }
+
+        [UnityTest]
+        public IEnumerator OnlyVisibleDetailedCardsLoadAndClosingReleasesPreviews()
+        {
+            var guid = GuidOf(garden);
+            var scene = workspace.Find(guid);
+            workspace.SetCollapsed(scene, false);
+            var texture = new Texture2D(16, 16);
+            AssetDatabase.CreateAsset(texture, folder + "/Image.asset");
+            workspace.Annotate(guid, "Garden", texture);
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            CanvasViewport view = null;
+            try
+            {
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                window.rootVisualElement.style.width = 1200;
+                window.rootVisualElement.style.height = 700;
+                window.Repaint();
+                yield return null;
+                yield return null;
+                view = window.rootVisualElement.Q<CanvasViewport>();
+                Assert.IsTrue(view.Ready);
+                var pan = -scene.Layout.position;
+                view.SetView(pan, 1);
+                view.UpdateThumbnails();
+                Assert.AreEqual(0, view.Previews.Requests);
+                view.ShowThumbnails = true;
+                view.SetView(Vector2.one * 9999, 1);
+                view.UpdateThumbnails();
+                view.SetView(pan, .5f);
+                view.UpdateThumbnails();
+                Assert.AreEqual(0, view.Previews.Requests);
+                view.SetView(pan, 1);
+                view.UpdateThumbnails();
+                Assert.IsTrue(view.Query<Image>("node-thumbnail").ToList().Any(i => i.image == texture));
+                Assert.AreEqual(1, view.Previews.Requests);
+                var node = ObjectGraphNode.Build(workspace, guid, new[] { door.gameObject }).Single();
+                Assert.IsInstanceOf<GameObject>(CanvasViewport.PreviewSource(node));
+                var sprite = Sprite.Create(texture, new Rect(0, 0, 16, 16), Vector2.zero);
+                AssetDatabase.AddObjectToAsset(sprite, texture);
+                if (!door.TryGetComponent<SpriteRenderer>(out var renderer))
+                    renderer = door.gameObject.AddComponent<SpriteRenderer>();
+                renderer.sprite = sprite;
+                Assert.AreEqual(sprite, CanvasViewport.PreviewSource(node));
+                view.UpdateThumbnails();
+                Assert.AreEqual(2, view.Previews.Count);
+                workspace.Annotate(guid, "", null);
+                view.ShowThumbnails = false;
+                Assert.AreEqual(0, view.Previews.Count);
+                view.ShowThumbnails = true;
+                view.UpdateThumbnails();
+                Assert.IsTrue(view.Query<Image>("node-thumbnail").ToList().All(i => i.image != texture));
+                Assert.Greater(view.Previews.Count, 0);
+            }
+            finally { window.Close(); }
+            yield return null;
+            Assert.AreEqual(0, view.Previews.Count);
         }
     }
 }

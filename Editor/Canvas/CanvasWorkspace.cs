@@ -14,7 +14,7 @@ namespace DA2.AdventureFramework.Editor
         internal const string WorkspacePath = WorkspaceFolder + "/CanvasWorkspace.asset";
 
         [SerializeField] private string workspaceId;
-        internal const int CurrentSchemaVersion = 2;
+        internal const int CurrentSchemaVersion = 3;
         [SerializeField] private int schemaVersion = CurrentSchemaVersion;
         [SerializeField] private GameConfig gameRef;
         [SerializeField] private string folderGuid;
@@ -23,6 +23,62 @@ namespace DA2.AdventureFramework.Editor
 
         [SerializeField] private List<string> hiddenSceneGuids = new();
         [SerializeField] private List<CanvasEdge> presentationEdges = new();
+
+        [Serializable]
+        internal sealed class Annotation
+        {
+            public string guid;
+            public string note;
+            public Texture2D image;
+        }
+
+        [SerializeField] private List<string> lockedNodes = new();
+        [SerializeField] private List<Annotation> annotations = new();
+
+        internal Annotation GetAnnotation(string guid) => annotations.Find(a => a.guid == guid);
+        internal bool IsLocked(string id) => lockedNodes.Contains(id);
+
+        internal void Annotate(string guid, string note, Texture2D image)
+        {
+            CheckSchema();
+            if (Find(guid) == null || image && !EditorUtility.IsPersistent(image))
+                throw new InvalidOperationException("Choose a saved scene node and project texture.");
+            var old = GetAnnotation(guid);
+            note = note?.Trim() ?? "";
+            if ((old?.note ?? "") == note && old?.image == image) return;
+            Undo.RecordObject(this, "Edit Canvas Scene");
+            if (old != null) annotations.Remove(old);
+            if (note.Length > 0 || image) annotations.Add(new Annotation { guid = guid, note = note, image = image });
+            Undo.FlushUndoRecordObjects();
+            Save();
+        }
+
+        private bool CanWrite(ICanvasNode node) => node is SceneNode scene ? nodes.Contains(scene) :
+            node is ObjectGraphNode child && child.CanEditLayout && !string.IsNullOrEmpty(child.NodeId)
+                && Find(child.SceneGuid) is SceneNode parent && parent.NodeId == child.ParentNodeId;
+
+        private bool PersistentTarget(ICanvasNode node) => CanWrite(node) &&
+            !(node is ObjectGraphNode child && child.LayoutId.StartsWith("session:", StringComparison.Ordinal));
+
+        internal void SetLocked(ICanvasNode[] targets, bool value)
+        {
+            CheckSchema();
+            if (!targets.All(PersistentTarget)) throw new InvalidOperationException("Select saved nodes only.");
+            var edits = targets.Where(n => IsLocked(n.NodeId) != value).Distinct().ToArray();
+            if (edits.Length == 0) return;
+            Undo.RecordObject(this, value ? "Lock Canvas Position" : "Unlock Canvas Position");
+            foreach (var node in edits)
+            {
+                if (value)
+                {
+                    KeepEndpoint(node);
+                    if (!IsLocked(node.NodeId)) lockedNodes.Add(node.NodeId);
+                }
+                else lockedNodes.Remove(node.NodeId);
+            }
+            Undo.FlushUndoRecordObjects();
+            Save();
+        }
 
         public string WorkspaceId => workspaceId;
         public int SchemaVersion => schemaVersion;
@@ -56,6 +112,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void Initialize(GameConfig game, string folder)
         {
+            CheckSchema();
             workspaceId = Guid.NewGuid().ToString("N");
             schemaVersion = CurrentSchemaVersion;
             gameRef = game;
@@ -64,6 +121,7 @@ namespace DA2.AdventureFramework.Editor
 
         public void SetFolder(string folder)
         {
+            CheckSchema();
             folderGuid = folder == "Assets" ? "Assets" : AssetDatabase.AssetPathToGUID(folder);
         }
 
@@ -88,7 +146,7 @@ namespace DA2.AdventureFramework.Editor
             if (schemaVersion < CurrentSchemaVersion || needsId)
             {
                 foreach (var node in nodes)
-                    if (formerlyExpanded?.Contains(node.SceneGuid) == true)
+                    if (schemaVersion < 2 && formerlyExpanded?.Contains(node.SceneGuid) == true)
                         node.SetCollapsed(false);
                 schemaVersion = CurrentSchemaVersion;
                 changed = true;
@@ -103,6 +161,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void Reconcile(ISceneCatalog catalog, string folder, string placedGuid = null, Vector2 placement = default)
         {
+            CheckSchema();
             var existing = nodes.GroupBy(node => node.SceneGuid, StringComparer.Ordinal)
                 .ToDictionary(group => group.Key, group => group.First(), StringComparer.Ordinal);
             bool changed = false;
@@ -141,6 +200,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void SetHidden(string guid, bool hidden)
         {
+            CheckSchema();
             if (Find(guid) == null || IsHidden(guid) == hidden)
                 return;
             Undo.RecordObject(this, hidden ? "Hide Scene Node" : "Show Scene Node");
@@ -153,6 +213,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void SetCollapsed(SceneNode node, bool collapsed)
         {
+            CheckSchema();
             if (node.Collapsed == collapsed)
                 return;
             Undo.RecordObject(this, collapsed ? "Collapse Scene Group" : "Expand Scene Group");
@@ -160,16 +221,99 @@ namespace DA2.AdventureFramework.Editor
             Save();
         }
 
+        internal enum Arrangement { AlignLeft, Horizontal, Vertical, Grid }
+
+        internal bool Arrange(Arrangement mode, ICanvasNode[] selected, IReadOnlyList<ICanvasNode> siblings,
+            Func<ICanvasNode, Rect> bounds, bool snap)
+        {
+            CheckSchema();
+            if (!selected.All(PersistentTarget) || selected.Select(n => n.ParentNodeId).Distinct().Count() > 1 ||
+                selected.Except(siblings).Any())
+                throw new InvalidOperationException("Select editable nodes with the same parent.");
+            var moving = selected.Distinct().Where(n => !IsLocked(n.NodeId)).ToArray();
+            int axis = mode == Arrangement.Vertical ? 1 : 0;
+            bool distribute = mode is Arrangement.Horizontal or Arrangement.Vertical;
+            if (moving.Length < (distribute ? 3 : 2))
+                throw new InvalidOperationException(distribute ? "Select at least three unlocked nodes." :
+                    "Select at least two unlocked nodes.");
+
+            var items = moving.Select(n => (node: n, rect: bounds(n))).ToArray();
+            if (items.Any(i => !IsValid(i.rect))) throw new InvalidOperationException("Invalid node bounds.");
+            float left = items.Min(i => i.rect.x);
+            var changes = new List<CanvasLayoutChange>();
+            void Place(ICanvasNode node, Vector2 point) =>
+                changes.Add(new CanvasLayoutChange(node, new Rect(point, node.Layout.size)));
+
+            if (mode == Arrangement.AlignLeft)
+            {
+                foreach (var item in items) Place(item.node, new Vector2(left, item.rect.y));
+            }
+            else if (distribute)
+            {
+                var sorted = items.OrderBy(i => i.rect.position[axis])
+                    .ThenBy(i => i.node.NodeId, StringComparer.Ordinal).ToArray();
+                float gap = (sorted[^1].rect.max[axis] - sorted[0].rect.min[axis] -
+                    items.Sum(i => i.rect.size[axis])) / (items.Length - 1);
+                if (gap < 0) throw new InvalidOperationException("Not enough space between endpoints.");
+                float next = sorted[0].rect.max[axis] + gap;
+                for (int i = 1; i < sorted.Length - 1; i++)
+                {
+                    Vector2 point = sorted[i].rect.position;
+                    point[axis] = next;
+                    Place(sorted[i].node, point);
+                    next += sorted[i].rect.size[axis] + gap;
+                }
+            }
+            else
+            {
+                const float step = CanvasViewport.GridSpacing;
+                float Up(float x) => Mathf.Ceil(x / step) * step;
+                float top = items.Min(i => i.rect.y);
+                Vector2 origin = snap ? new Vector2(Up(left), Up(top)) : new Vector2(left, top);
+                float dx = Up(items.Max(i => i.rect.width) + step);
+                float dy = Up(items.Max(i => i.rect.height) + step);
+                int cols = Mathf.CeilToInt(Mathf.Sqrt(items.Length));
+                int limit = cols * ((items.Length + cols - 1) / cols);
+                var blocked = siblings.Except(moving).Select(bounds).ToArray();
+                int cell = 0;
+                foreach (var item in items.OrderBy(i => i.rect.y).ThenBy(i => i.rect.x)
+                    .ThenBy(i => i.node.NodeId, StringComparer.Ordinal))
+                {
+                    Rect slot;
+                    do
+                    {
+                        if (cell >= limit) throw new InvalidOperationException("Grid blocked by other nodes.");
+                        slot = new Rect(origin + new Vector2(cell % cols * dx, cell / cols * dy), item.rect.size);
+                        cell++;
+                    } while (blocked.Any(r => r.Overlaps(slot)));
+                    Place(item.node, slot.position);
+                }
+            }
+            return CommitLayouts(changes);
+        }
+
         internal bool CommitLayouts(IReadOnlyList<CanvasLayoutChange> changes)
         {
+            CheckSchema();
             if (changes.Any(change => !IsValid(change.Layout)))
                 throw new InvalidOperationException("Canvas bounds must be finite and at least 120 × 64.");
-            var edits = changes.Where(HasLayoutChange).ToArray();
-            if (edits.Length == 0)
+            var edits = new List<CanvasLayoutChange>(changes.Count);
+            foreach (var change in changes)
+            {
+                if (!CanWrite(change.Node)) throw new InvalidOperationException("Select saved nodes only.");
+                var current = change.Node is ObjectGraphNode child
+                    ? FindObjectLayout(child.SceneGuid, child.LayoutId)?.Layout ?? child.Layout : change.Node.Layout;
+                if (IsLocked(change.Node.NodeId) && current.position != change.Layout.position)
+                    return false;
+                bool changed = change.ExpandedResize && change.Node is SceneNode frame
+                    ? frame.ExpandedSize != change.Layout.size : current != change.Layout;
+                if (changed) edits.Add(change);
+            }
+            if (edits.Count == 0)
                 return false;
 
             Undo.IncrementCurrentGroup();
-            Undo.RecordObject(this, edits.Length == 1 ? "Change Canvas Node Layout" : "Move Canvas Nodes");
+            Undo.RecordObject(this, edits.Count == 1 ? "Change Canvas Node Layout" : "Move Canvas Nodes");
             foreach (var edit in edits)
             {
                 if (edit.Node is SceneNode scene)
@@ -191,15 +335,9 @@ namespace DA2.AdventureFramework.Editor
         private static bool IsValid(Rect layout) => float.IsFinite(layout.x) && float.IsFinite(layout.y)
             && float.IsFinite(layout.width) && float.IsFinite(layout.height) && layout.width >= 120f && layout.height >= 64f;
 
-        private bool HasLayoutChange(CanvasLayoutChange change)
-        {
-            if (change.Node is SceneNode scene && nodes.Contains(scene))
-                return change.ExpandedResize ? scene.ExpandedSize != change.Layout.size : scene.Layout != change.Layout;
-            return change.Node is ObjectGraphNode child && child.CanEditLayout && child.Layout != change.Layout;
-        }
-
         internal CanvasEdge ConnectPresentation(ICanvasNode from, ICanvasNode to)
         {
+            CheckSchema();
             if (string.IsNullOrEmpty(from?.NodeId) || string.IsNullOrEmpty(to?.NodeId) || from.NodeId == to.NodeId)
                 throw new InvalidOperationException("Choose two different scene or saved object nodes.");
             var source = new CanvasPortRef(from.NodeId, CanvasPortKey.Out);
@@ -220,12 +358,16 @@ namespace DA2.AdventureFramework.Editor
 
         private void KeepEndpoint(ICanvasNode node)
         {
-            if (node is ObjectGraphNode child)
-                SetObjectLayout(child.SceneGuid, child.LayoutId, child.Layout, child.NodeId).SetTitle(child.Title);
+            if (node is not ObjectGraphNode child) return;
+            // A lock or link may come from a card projected before the last position commit.
+            var entry = FindObjectLayout(child.SceneGuid, child.LayoutId)
+                ?? SetObjectLayout(child.SceneGuid, child.LayoutId, child.Layout, child.NodeId);
+            entry.SetTitle(child.Title);
         }
 
         internal void RemovePresentationEdge(CanvasEdge edge)
         {
+            CheckSchema();
             if (!presentationEdges.Contains(edge))
                 return;
             Undo.RecordObject(this, "Remove Presentation Edge");
@@ -245,7 +387,8 @@ namespace DA2.AdventureFramework.Editor
 
         public void CommitLayout(SceneNode node, Rect layout)
         {
-            if (node.Layout == layout)
+            CheckSchema();
+            if (!nodes.Contains(node) || node.Layout == layout || IsLocked(node.NodeId) && node.Layout.position != layout.position)
                 return;
 
             Undo.RecordObject(this, "Change Scene Node Layout");
@@ -262,8 +405,9 @@ namespace DA2.AdventureFramework.Editor
 
         public void CommitObjectLayout(string sceneGuid, string instanceId, Rect layout)
         {
+            CheckSchema();
             var entry = objectLayouts.Find(item => item.Matches(sceneGuid, instanceId));
-            if (entry != null && entry.Layout == layout)
+            if (entry != null && (entry.Layout == layout || IsLocked(entry.NodeId) && entry.Layout.position != layout.position))
                 return;
 
             Undo.RecordObject(this, "Change Object Node Layout");
@@ -289,6 +433,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void PromoteObjectLayout(ObjectGraphNode node, string key, bool withUndo)
         {
+            CheckSchema();
             var previous = FindObjectLayout(node.SceneGuid, node.LayoutId);
             if (FindObjectLayout(node.SceneGuid, key) != null)
                 return;
@@ -306,6 +451,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void ReconcileMovedObject(string sceneGuid, string instanceId, ObjectGraphNode previous)
         {
+            CheckSchema();
             if (FindObjectLayout(sceneGuid, instanceId) != null)
                 return;
             var candidates = objectLayouts.Where(item => item.SubjectKey == instanceId).Take(2).ToArray();
@@ -330,6 +476,7 @@ namespace DA2.AdventureFramework.Editor
 
         public void Save()
         {
+            CheckSchema();
             EditorUtility.SetDirty(this);
             AssetDatabase.SaveAssetIfDirty(this);
         }

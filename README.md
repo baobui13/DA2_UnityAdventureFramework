@@ -65,6 +65,10 @@ Click **+** in a Scene Node header or choose **Expand Scene** to see its Object 
 
 The expanded frame follows its Scene Node and fits its child nodes. Drag or resize children to save their graph layout independently of the scene transforms. Select a child to find its GameObject in the Hierarchy or use the Canvas inspector to rename, duplicate, or delete it. Objects created directly in the Unity Hierarchy appear automatically, including children and inactive GameObjects. Canvas and Hierarchy reflect each other’s selection, naming, duplication, and deletion. Project-only prefab assets appear after you place an instance in a scene. Save the scene to make new nodes eligible for persistent layout, or use **Register Adventure Object** to assign a gameplay ID and arrange the node immediately.
 
+Shift-click saved nodes with the same parent and right-click to lock positions, align left, distribute gaps, or arrange a grid. Locked nodes can still be resized. Edit **Group note** and **Scene image** in the scene inspector. Clear the text and apply to remove a note.
+
+Open **View** to manage bookmarks, enable the minimap, or turn on thumbnails. Use **Back** after jumping to a bookmark or clicking the minimap. Thumbnails appear on visible cards at least 212 × 96 units at 75% zoom or higher. These view options are local to each workspace. Opening an older workspace upgrades its layout to schema 3.
+
 ## Author interaction rules
 
 1. Select a registered Object in the Canvas and choose **Create Object Rules…**. Add rules under **Click** or **UseItem**, then configure conditions and actions in evaluation order.

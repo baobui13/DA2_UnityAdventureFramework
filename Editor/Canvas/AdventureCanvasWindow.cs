@@ -156,7 +156,7 @@ namespace DA2.AdventureFramework.Editor
             EditorApplication.hierarchyChanged += QueueObjectRefresh;
             Selection.selectionChanged += OnHierarchySelection;
             ObjectChangeEvents.changesPublished += OnObjectChanges;
-            EditorApplication.projectChanged += QueueObjectRefresh;
+            EditorApplication.projectChanged += OnProjectChanged;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneClosed += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneClosed;
@@ -164,10 +164,17 @@ namespace DA2.AdventureFramework.Editor
                 QueueSceneRefresh();
         }
 
+        private void OnProjectChanged()
+        {
+            viewport?.ClearThumbnails();
+            QueueObjectRefresh();
+        }
+
         private void OnDisable()
         {
             ResetSearch();
             viewport?.LoseFocus();
+            viewport?.ClearThumbnails();
             Unsubscribe();
             SaveUndoChanges();
         }
@@ -185,7 +192,7 @@ namespace DA2.AdventureFramework.Editor
             EditorApplication.hierarchyChanged -= QueueObjectRefresh;
             Selection.selectionChanged -= OnHierarchySelection;
             ObjectChangeEvents.changesPublished -= OnObjectChanges;
-            EditorApplication.projectChanged -= QueueObjectRefresh;
+            EditorApplication.projectChanged -= OnProjectChanged;
             EditorApplication.delayCall -= ProcessRefresh;
             refreshQueued = false;
             sceneRefreshPending = false;
@@ -199,6 +206,67 @@ namespace DA2.AdventureFramework.Editor
             viewport?.LoseFocus();
         }
 
+        private CanvasPreferences.Options options = new();
+        private void ApplyOptions()
+        {
+            viewport.ShowMap = options.minimap;
+            viewport.ShowThumbnails = options.thumbnails;
+        }
+
+        private void SaveOptions()
+        {
+            CanvasPreferences.SaveOptions(workspace.WorkspaceId, options);
+            ApplyOptions();
+        }
+
+        internal void VisitView(Vector2 pan, float zoom)
+        {
+            if (viewport.IsGesturing || !float.IsFinite(pan.x) || !float.IsFinite(pan.y)) return;
+            var previous = Capture();
+            viewport.SetView(pan, zoom);
+            if (previous.Pan == viewport.GraphToView(Vector2.zero) && previous.Scale == viewport.Scale) return;
+            pendingNavigation = null;
+            Push(previous);
+            SaveView(pan, viewport.Scale);
+        }
+
+        private void DrawBookmarks()
+        {
+            inspector.Clear();
+            inspector.Add(new Label("Bookmarks"));
+            var name = new TextField("Name");
+            inspector.Add(name);
+            inspector.Add(new Button(() => Run(() =>
+            {
+                options.Put(name.value, viewport.GraphToView(Vector2.zero), viewport.Scale);
+                SaveOptions();
+                DrawBookmarks();
+            })) { text = "Add current view" });
+            foreach (var entry in options.bookmarks)
+            {
+                var field = new TextField { value = entry.name };
+                inspector.Add(field);
+                inspector.Add(new Button(() =>
+                {
+                    VisitView(entry.pan, entry.zoom);
+                    DrawInspector();
+                }) { text = "Go to " + entry.name });
+                inspector.Add(new Button(() => Run(() =>
+                {
+                    options.Put(field.value, entry.pan, entry.zoom, entry);
+                    SaveOptions();
+                    DrawBookmarks();
+                })) { text = "Rename" });
+                inspector.Add(new Button(() =>
+                {
+                    options.bookmarks.Remove(entry);
+                    SaveOptions();
+                    DrawBookmarks();
+                }) { text = "Delete" });
+            }
+            inspector.Add(new Button(DrawInspector) { text = "Close" });
+        }
+
         private ToolbarToggle snap;
         internal bool BusyFor(CanvasWorkspace target) => workspace == target && viewport?.IsGesturing == true;
 
@@ -207,6 +275,9 @@ namespace DA2.AdventureFramework.Editor
             if (workspace != target || viewport == null) return;
             snap.SetValueWithoutNotify(false);
             viewport.Snap = false;
+            options = new();
+            ApplyOptions();
+            DrawInspector();
             viewport.UnregisterCallback<GeometryChangedEvent>(FrameOnFirstLayout);
             if (viewport.layout.width > 0 && viewport.layout.height > 0)
                 FrameInitialView();
@@ -232,6 +303,19 @@ namespace DA2.AdventureFramework.Editor
             toolbar.Add(new ToolbarButton(Refresh) { text = "Refresh" });
             toolbar.Add(new ToolbarButton(FrameCurrentGraph) { text = "Frame All" });
             toolbar.Add(backButton = new ToolbarButton(Back) { text = "Back" });
+            var view = new ToolbarMenu { text = "View" };
+            view.menu.AppendAction("Minimap", _ =>
+            {
+                options.minimap = !options.minimap;
+                SaveOptions();
+            }, _ => options.minimap ? DropdownMenuAction.Status.Checked : DropdownMenuAction.Status.Normal);
+            view.menu.AppendAction("Bookmarks", _ => DrawBookmarks());
+            view.menu.AppendAction("Show Thumbnails", _ =>
+            {
+                options.thumbnails = !options.thumbnails;
+                SaveOptions();
+            }, _ => options.thumbnails ? DropdownMenuAction.Status.Checked : DropdownMenuAction.Status.Normal);
+            toolbar.Add(view);
             toolbar.Add(frameButton = new ToolbarButton(FrameSelection) { text = "Frame Selection" });
             zoomLabel = new Label("100%");
             zoomLabel.AddToClassList("adventure-zoom");
@@ -274,6 +358,8 @@ namespace DA2.AdventureFramework.Editor
             var body = new VisualElement();
             body.AddToClassList("adventure-body");
             viewport = new CanvasViewport();
+            viewport.ViewRequested += VisitView;
+            viewport.LockedSkipped += count => message.text = $"{count} locked skipped";
             viewport.IndicatorClicked += OpenIndicator;
             viewport.Snap = snap.value;
             viewport.RegisterCallback<AttachToPanelEvent>(_ => Subscribe());
@@ -334,6 +420,8 @@ namespace DA2.AdventureFramework.Editor
                 if (workspace && !EditorApplication.isPlayingOrWillChangePlaymode)
                 {
                     workspace.Upgrade(expandedScenes);
+                    options = CanvasPreferences.ReadOptions(workspace.WorkspaceId);
+                    ApplyOptions();
                     expandedScenes.Clear();
                 }
                 if (workspace)
@@ -398,6 +486,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void Refresh()
         {
+            viewport?.ClearThumbnails();
             InvalidateSearch(null);
             objectCatalog.Invalidate();
             RefreshProjection();
@@ -699,6 +788,7 @@ namespace DA2.AdventureFramework.Editor
                 foreach (string key in proxies.Keys.Where(id => !valid.Contains(id)).ToArray()) proxies.Remove(key);
             }
             gameplayLinks = GameplayLinks.Project(knownObjects, workspace).ToArray();
+            viewport.Workspace = workspace;
             viewport.RequireBothEndpoints = filters.Active;
             viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(),
                 proxies, temporary, childCard, filters.Active ? Included : null);
@@ -1285,11 +1375,31 @@ namespace DA2.AdventureFramework.Editor
             }
 
             var position = new Vector2Field("Canvas position") { value = node.Layout.position };
+            string guid = node.SceneGuid;
+            var note = new TextField("Group note") { multiline = true, value = workspace.GetAnnotation(guid)?.note ?? "" };
+            inspector.Add(note);
+            inspector.Add(new Button(() => Run(() =>
+            {
+                workspace.Annotate(guid, note.value, workspace.GetAnnotation(guid)?.image);
+                RenderNodes();
+            })) { text = "Apply Note (empty to clear)" });
+            var image = new ObjectField("Scene image")
+            {
+                objectType = typeof(Texture2D), allowSceneObjects = false, value = workspace.GetAnnotation(guid)?.image
+            };
+            image.RegisterValueChangedCallback(evt => Run(() =>
+            {
+                workspace.Annotate(guid, workspace.GetAnnotation(guid)?.note, evt.newValue as Texture2D);
+                RenderNodes();
+            }));
+            inspector.Add(image);
+            position.SetEnabled(!workspace.IsLocked(node.NodeId));
             nodePositionField = position;
             position.AddToClassList("adventure-inspector-action");
             inspector.Add(position);
-            inspector.Add(new Button(() => Run(() => SetNodePosition(node, position.value)))
-                { text = "Apply Position" });
+            var apply = new Button(() => Run(() => SetNodePosition(node, position.value))) { text = "Apply Position" };
+            apply.SetEnabled(!workspace.IsLocked(node.NodeId));
+            inspector.Add(apply);
         }
 
         private void DrawGameplaySceneActions(SceneNode node)
@@ -1366,6 +1476,44 @@ namespace DA2.AdventureFramework.Editor
 
         private void PopulateContextMenu(DropdownMenu menu, ICanvasNode item, Vector2 graphPosition)
         {
+            if (item != null && !EditorApplication.isPlayingOrWillChangePlaymode)
+            {
+                var targets = viewport.Targets(item);
+                void AddLayout(string label, CanvasWorkspace.Arrangement mode) =>
+                    menu.AppendAction(label, _ => Run(() =>
+                    {
+                        int skipped = targets.Count(n => workspace.IsLocked(n.NodeId));
+                        string suffix = $" · {skipped} locked skipped";
+                        try
+                        {
+                            IReadOnlyList<ICanvasNode> siblings = item is ObjectGraphNode child
+                                ? objectGroups[child.SceneGuid] : workspace.Nodes;
+                            Rect Bounds(ICanvasNode n)
+                            {
+                                if (n is not SceneNode scene || !objectGroups.TryGetValue(scene.SceneGuid, out var group))
+                                    return n.Layout;
+                                var frame = CanvasViewport.GetFrameBounds(n.Layout, group, out var offset);
+                                frame.size = Vector2.Max(frame.size, scene.ExpandedSize);
+                                return frame;
+                            }
+                            bool changed = workspace.Arrange(mode, targets, siblings, Bounds, viewport.Snap);
+                            if (changed) RefreshObjects();
+                            message.text = (changed ? label : "No change") + suffix;
+                        }
+                        catch (InvalidOperationException e) { message.text = e.Message + suffix; }
+                    }));
+                AddLayout("Align Left", CanvasWorkspace.Arrangement.AlignLeft);
+                AddLayout("Distribute Horizontal", CanvasWorkspace.Arrangement.Horizontal);
+                AddLayout("Distribute Vertical", CanvasWorkspace.Arrangement.Vertical);
+                AddLayout("Auto Arrange", CanvasWorkspace.Arrangement.Grid);
+                foreach (bool locked in new[] { true, false })
+                    menu.AppendAction(locked ? "Lock" : "Unlock", _ => Run(() =>
+                    {
+                        workspace.SetLocked(targets, locked);
+                        RenderNodes();
+                        DrawInspector();
+                    }));
+            }
             if (item is ObjectGraphNode objectNode)
             {
                 if (objectNode.Unloaded)

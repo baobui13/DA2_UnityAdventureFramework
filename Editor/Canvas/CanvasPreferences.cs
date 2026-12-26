@@ -28,6 +28,59 @@ namespace DA2.AdventureFramework.Editor
         private static string GuidOf(UnityEngine.Object asset) =>
             AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(asset), AssetPathToGUIDOptions.OnlyExistingAssets);
 
+        [Serializable]
+        internal sealed class Bookmark
+        {
+            public string name;
+            public Vector2 pan;
+            public float zoom;
+        }
+
+        [Serializable]
+        internal sealed class Options
+        {
+            public bool minimap, thumbnails;
+            public List<Bookmark> bookmarks = new();
+
+            internal void Put(string name, Vector2 pan, float zoom, Bookmark replace = null)
+            {
+                name = name?.Trim();
+                if (string.IsNullOrEmpty(name) || bookmarks.Any(b => b != replace &&
+                    string.Equals(b.name, name, StringComparison.OrdinalIgnoreCase)))
+                    throw new InvalidOperationException("Enter a unique bookmark name.");
+                if (!float.IsFinite(pan.x) || !float.IsFinite(pan.y) || !float.IsFinite(zoom) ||
+                    zoom < CanvasViewport.MinimumZoom || zoom > CanvasViewport.MaximumZoom)
+                    throw new InvalidOperationException("Invalid bookmark view.");
+                if (replace != null) replace.name = name;
+                else bookmarks.Add(new Bookmark { name = name, pan = pan, zoom = zoom });
+            }
+        }
+
+        internal static string OptionsKey(string id) => $"{Key}.{id}.CanvasOptions";
+
+        internal static Options ReadOptions(string id)
+        {
+            if (string.IsNullOrEmpty(id)) return new();
+            try
+            {
+                var data = JsonUtility.FromJson<Options>(EditorPrefs.GetString(OptionsKey(id), ""));
+                if (data?.bookmarks == null) return new();
+                var result = new Options { minimap = data.minimap, thumbnails = data.thumbnails };
+                foreach (var b in data.bookmarks)
+                {
+                    if (b == null) return new();
+                    result.Put(b.name, b.pan, b.zoom);
+                }
+                return result;
+            }
+            catch (Exception e) when (e is ArgumentException or InvalidOperationException) { return new(); }
+        }
+
+        internal static void SaveOptions(string id, Options options)
+        {
+            if (!string.IsNullOrEmpty(id)) EditorPrefs.SetString(OptionsKey(id), JsonUtility.ToJson(options));
+        }
+
         internal static string ViewKey(CanvasWorkspace workspace) =>
             workspace && AssetDatabase.Contains(workspace) ? $"{Key}.{GuidOf(workspace)}.View" : null;
 
@@ -40,7 +93,7 @@ namespace DA2.AdventureFramework.Editor
             var view = ViewKey(workspace);
             bool Busy() => Resources.FindObjectsOfTypeAll<AdventureCanvasWindow>().Any(c => c.BusyFor(workspace));
             if (view == null || Busy() || !confirm("Reset Local Preferences",
-                $"Frame graph and turn Snap off for {workspace.Game?.name} at {AssetDatabase.GetAssetPath(workspace)} and clear this project's recent workspace and game history?",
+                $"Clear bookmarks, disable thumbnails and minimap, frame graph and turn Snap off for {workspace.Game?.name} at {AssetDatabase.GetAssetPath(workspace)} and clear this project's recent workspace and game history?",
                 "Reset", "Cancel"))
                 return;
 
@@ -48,7 +101,7 @@ namespace DA2.AdventureFramework.Editor
             var removed = new List<string>();
             try
             {
-                ClearLocal(Key, view, removed);
+                ClearLocal(Key, view, removed, workspace.WorkspaceId);
                 foreach (var canvas in Resources.FindObjectsOfTypeAll<AdventureCanvasWindow>())
                     canvas.ResetViewFor(workspace);
                 foreach (var setup in Resources.FindObjectsOfTypeAll<GameSetupWindow>())
@@ -61,7 +114,7 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
-        internal static void ClearLocal(string project, string view, List<string> removed = null)
+        internal static void ClearLocal(string project, string view, List<string> removed = null, string id = null)
         {
             void Delete(string key)
             {
@@ -69,6 +122,7 @@ namespace DA2.AdventureFramework.Editor
                 removed?.Add(key);
             }
 
+            if (!string.IsNullOrEmpty(id)) Delete(OptionsKey(id));
             Delete(project);
             Delete(project + ".History");
             foreach (var suffix in new[] { ".X", ".Y", ".Zoom", ".Snap" })

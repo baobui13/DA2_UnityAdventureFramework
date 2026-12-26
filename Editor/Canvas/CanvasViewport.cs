@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.UIElements;
 
@@ -35,6 +36,51 @@ namespace DA2.AdventureFramework.Editor
         }
     }
 
+    internal sealed class CanvasPreviewCache
+    {
+        private sealed class Entry
+        {
+            internal double started;
+            internal int used;
+            internal Texture2D texture;
+            internal bool pending;
+        }
+
+        private readonly Dictionary<(string, long), Entry> entries = new();
+        private int tick;
+        internal int Count => entries.Count;
+        internal int Requests { get; private set; }
+        internal Func<UnityEngine.Object, Texture2D> Load = AssetPreview.GetAssetPreview;
+        internal Func<UnityEngine.Object, bool> Loading = asset => AssetPreview.IsLoadingAssetPreview(asset.GetInstanceID());
+
+        internal void Clear() => entries.Clear();
+
+        internal Texture2D Get(UnityEngine.Object asset, double now, out bool pending, bool retryOnly = false)
+        {
+            pending = false;
+            if (!asset || !AssetDatabase.TryGetGUIDAndLocalFileIdentifier(asset, out string guid, out long local))
+                return null;
+            var key = (guid, local);
+            if (!entries.TryGetValue(key, out var entry))
+            {
+                // Polling must not reinsert evicted requests and restart their timeout.
+                if (retryOnly) return null;
+                if (entries.Count >= 64) entries.Remove(entries.OrderBy(pair => pair.Value.used).First().Key);
+                entries.Add(key, entry = new Entry { started = now, pending = true });
+            }
+            entry.used = ++tick;
+            if (entry.pending && now - entry.started >= 2) entry.pending = false;
+            if (entry.pending)
+            {
+                Requests++;
+                entry.texture = Load(asset);
+                entry.pending = !entry.texture && Loading(asset);
+            }
+            pending = entry.pending;
+            return entry.texture;
+        }
+    }
+
     internal sealed class CanvasViewport : VisualElement
     {
         internal IReadOnlyDictionary<string, CanvasResult> Summaries = new Dictionary<string, CanvasResult>();
@@ -47,6 +93,8 @@ namespace DA2.AdventureFramework.Editor
             public VisualElement Element;
             public Label Title;
             public Label Status, Badge;
+            public Image Thumbnail;
+            public bool PreviewPending;
             public VisualElement Indicators;
             public CanvasResult Summary;
             public Card Parent;
@@ -134,10 +182,174 @@ namespace DA2.AdventureFramework.Editor
         internal event Action<Vector2, float> ViewCommitted;
 
         internal bool RequireBothEndpoints { get; set; }
+        internal CanvasWorkspace Workspace { get; set; }
+        internal ICanvasNode[] Targets(ICanvasNode item) => selection.Contains(item.ViewKey)
+            ? cardOrder.Where(c => selection.Contains(c.Node.ViewKey)).Select(c => c.Node).ToArray()
+            : new[] { item };
+
         internal bool Snap { get; set; }
         internal bool IsGesturing => gesture != Gesture.None;
         internal IReadOnlyList<CanvasEdgeVisual> EdgeVisuals => visuals;
         internal IReadOnlyCollection<string> Selection => selection;
+
+        internal readonly CanvasPreviewCache Previews = new();
+        private IVisualElementScheduledItem previewUpdate;
+        private bool showThumbnails;
+        internal bool ShowThumbnails
+        {
+            get => showThumbnails;
+            set
+            {
+                if (value == showThumbnails) return;
+                showThumbnails = value;
+                ClearThumbnails();
+                QueueThumbnails();
+            }
+        }
+
+        private static void HideThumbnail(Card card)
+        {
+            card.PreviewPending = false;
+            if (card.Thumbnail == null) return;
+            card.Thumbnail.image = null;
+            card.Thumbnail.style.display = DisplayStyle.None;
+        }
+
+        internal void ClearThumbnails()
+        {
+            previewUpdate?.Pause();
+            previewUpdate = null;
+            Previews.Clear();
+            foreach (var card in cardOrder) HideThumbnail(card);
+        }
+
+        private void QueueThumbnails(long delay = 0)
+        {
+            if (!showThumbnails || !dense || IsGesturing) return;
+            if (previewUpdate != null)
+            {
+                if (delay > 0) return;
+                previewUpdate.Pause();
+            }
+            previewUpdate = schedule.Execute(() =>
+            {
+                previewUpdate = null;
+                if (!IsGesturing) UpdateThumbnails(retryOnly: delay > 0);
+            }).StartingIn(delay);
+        }
+
+        internal static UnityEngine.Object PreviewSource(ObjectGraphNode child)
+        {
+            if (!child.Target) return null;
+            var renderer = child.Target.GetComponent<SpriteRenderer>();
+            if (renderer && renderer.sprite) return renderer.sprite;
+            return PrefabUtility.GetCorrespondingObjectFromSource(child.Target);
+        }
+
+        internal void UpdateThumbnails(bool retryOnly = false)
+        {
+            if (!showThumbnails || !dense || !Ready || IsGesturing) return;
+            var visible = VisibleGraph;
+            var resolved = new Dictionary<UnityEngine.Object, (Texture2D texture, bool pending)>();
+            bool retry = false;
+            double now = EditorApplication.timeSinceStartup;
+            foreach (var card in cardOrder)
+            {
+                if (retryOnly && !card.PreviewPending) continue;
+                card.PreviewPending = false;
+                if (card.Display.width < 212 || card.Display.height < 96 ||
+                    !visible.Overlaps(card.World) || card.Node is not (SceneNode or ObjectGraphNode))
+                {
+                    HideThumbnail(card);
+                    continue;
+                }
+
+                Texture2D texture = null;
+                if (card.Node is SceneNode scene && Workspace)
+                    texture = Workspace.GetAnnotation(scene.SceneGuid)?.image;
+                else if (card.Node is ObjectGraphNode child)
+                {
+                    var source = PreviewSource(child);
+                    if (source)
+                    {
+                        if (!resolved.TryGetValue(source, out var result))
+                        {
+                            result.texture = Previews.Get(source, now, out result.pending, retryOnly);
+                            resolved.Add(source, result);
+                        }
+                        texture = result.texture;
+                        card.PreviewPending = result.pending;
+                        retry |= result.pending;
+                    }
+                }
+                if (card.Thumbnail == null)
+                {
+                    var image = new Image { name = "node-thumbnail", pickingMode = PickingMode.Ignore };
+                    image.style.width = image.style.height = 28;
+                    image.style.alignSelf = Align.Center;
+                    image.style.flexShrink = 0;
+                    card.Title.parent.Insert(0, image);
+                    card.Thumbnail = image;
+                }
+                card.Thumbnail.style.display = DisplayStyle.Flex;
+                card.Thumbnail.image = texture ? texture :
+                    EditorGUIUtility.IconContent(card.Node is SceneNode ? "SceneAsset Icon" : "GameObject Icon").image;
+            }
+            if (retry) QueueThumbnails(100);
+        }
+
+        private readonly VisualElement minimap = new() { name = "canvas-minimap" };
+        internal event Action<Vector2, float> ViewRequested;
+        internal event Action<int> LockedSkipped;
+        internal bool ShowMap
+        {
+            get => minimap.style.display.value == DisplayStyle.Flex;
+            set => minimap.style.display = value ? DisplayStyle.Flex : DisplayStyle.None;
+        }
+
+        private Rect VisibleGraph => new(ViewToGraph(Vector2.zero), layout.size / zoom);
+
+        private (Vector2 origin, float scale) MapTransform()
+        {
+            Rect view = VisibleGraph;
+            Vector2 min = view.min, max = view.max;
+            foreach (var card in cardOrder)
+            {
+                min = Vector2.Min(min, card.World.min);
+                max = Vector2.Max(max, card.World.max);
+            }
+            Vector2 size = minimap.layout.size;
+            float scale = Mathf.Min((size.x - 10) / (max.x - min.x), (size.y - 10) / (max.y - min.y));
+            return ((size - (max + min) * scale) * .5f, scale);
+        }
+
+        private void DrawMap(MeshGenerationContext context)
+        {
+            if (!Ready || cardOrder.Count == 0) return;
+            var (origin, scale) = MapTransform();
+            var pen = context.painter2D;
+            void Box(Rect rect, bool frame)
+            {
+                var a = origin + rect.min * scale;
+                var b = origin + rect.max * scale;
+                pen.BeginPath();
+                pen.MoveTo(a);
+                pen.LineTo(new Vector2(b.x, a.y));
+                pen.LineTo(b);
+                pen.LineTo(new Vector2(a.x, b.y));
+                pen.ClosePath();
+                if (frame) pen.Stroke();
+                else pen.Fill();
+            }
+            foreach (var card in cardOrder)
+            {
+                pen.fillColor = card.Parent == null ? new Color(.24f, .39f, .52f) : new Color(.55f, .78f, .89f);
+                Box(card.World, false);
+            }
+            pen.strokeColor = Color.white;
+            pen.lineWidth = 1.5f;
+            Box(VisibleGraph, true);
+        }
 
         public CanvasViewport()
         {
@@ -157,6 +369,19 @@ namespace DA2.AdventureFramework.Editor
             marquee.pickingMode = PickingMode.Ignore;
             marquee.style.display = DisplayStyle.None;
             Add(marquee);
+            ShowMap = false;
+            minimap.SetEnabled(false);
+            minimap.style.position = Position.Absolute;
+            minimap.style.right = minimap.style.bottom = 12;
+            minimap.style.width = 180;
+            minimap.style.height = 116;
+            minimap.style.backgroundColor = new Color(.06f, .08f, .11f, .92f);
+            minimap.generateVisualContent += DrawMap;
+            RegisterCallback<GeometryChangedEvent>(_ => minimap.MarkDirtyRepaint());
+            Add(minimap);
+            RegisterCallback<GeometryChangedEvent>(_ => QueueThumbnails());
+            RegisterCallback<DetachFromPanelEvent>(_ => ClearThumbnails());
+            RegisterCallback<AttachToPanelEvent>(_ => QueueThumbnails());
 
             RegisterCallback<ContextualMenuPopulateEvent>(PopulateContextMenu);
             RegisterCallback<PointerUpEvent>(OpenContextMenu, TrickleDown.TrickleDown);
@@ -255,6 +480,9 @@ namespace DA2.AdventureFramework.Editor
             DrawSelection();
             RebuildEdges();
             BuildProxyButtons();
+            minimap.SetEnabled(cardOrder.Count > 0);
+            QueueThumbnails();
+            if (ShowMap) minimap.MarkDirtyRepaint();
         }
 
         private bool CanReuseCards()
@@ -382,11 +610,13 @@ namespace DA2.AdventureFramework.Editor
             card.Minimum = layout.Minimum;
             if (!card.Display.Equals(layout.Bounds))
                 ApplyLayout(card, layout.Bounds);
-            card.Title.text = node.Title;
+            card.Title.text = (Workspace && Workspace.IsLocked(node.NodeId) ? "[L] " : "") + node.Title;
             card.Summary = null;
             if (node is SceneNode or ObjectGraphNode) Summaries.TryGetValue(node.ViewKey, out card.Summary);
             var row = card.Summary;
             string tooltip = row == null ? node.Tooltip : node.Tooltip + "\n" + row.Summary;
+            var note = Workspace && node is SceneNode scene ? Workspace.GetAnnotation(scene.SceneGuid)?.note : null;
+            if (!string.IsNullOrEmpty(note)) tooltip += "\n" + note;
             card.Element.tooltip = tooltip;
             if (card.Indicators != null && row != null)
                 for (int i = 0; i < CanvasResult.Indicators.Length; i++)
@@ -400,6 +630,7 @@ namespace DA2.AdventureFramework.Editor
             if (card.Title.tooltip != tooltip)
                 card.Title.tooltip = tooltip;
             card.Status.text = row?.IsScene == true ? row.SceneInfo : node.Subtitle;
+            if (!string.IsNullOrEmpty(note)) card.Status.text += " · " + note;
             card.Status.EnableInClassList("adventure-warning", node.HasWarning);
         }
 
@@ -586,6 +817,17 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnPointerDown(PointerDownEvent evt)
         {
+            if (evt.target == minimap)
+            {
+                if (evt.button == 0 && cardOrder.Count > 0 && Ready && !IsGesturing)
+                {
+                    var (origin, scale) = MapTransform();
+                    var target = (minimap.WorldToLocal(evt.position) - origin) / scale;
+                    ViewRequested?.Invoke(layout.size * .5f - target * zoom, zoom);
+                }
+                evt.StopPropagation();
+                return;
+            }
             if (evt.button == 2 || (evt.button == 0 && space))
             {
                 Begin(evt, Gesture.Pan);
@@ -630,7 +872,12 @@ namespace DA2.AdventureFramework.Editor
             }
 
             ChooseNode(card.Node.ViewKey, evt.shiftKey, !resize);
-            if (evt.shiftKey || !card.Node.CanEditLayout)
+            if (!resize && !evt.shiftKey && Workspace)
+            {
+                int locked = cardOrder.Count(c => selection.Contains(c.Node.ViewKey) && Workspace.IsLocked(c.Node.NodeId));
+                if (locked > 0) LockedSkipped?.Invoke(locked);
+            }
+            if (evt.shiftKey || !card.Node.CanEditLayout || !resize && Workspace && Workspace.IsLocked(card.Node.NodeId))
             {
                 evt.StopPropagation();
                 return;
@@ -638,7 +885,7 @@ namespace DA2.AdventureFramework.Editor
 
             Begin(evt, resize ? Gesture.Resize : Gesture.Move);
             moving = resize ? new[] { (card, card.Display, card.Parent?.Display ?? default) }
-                : cards.Values.Where(item => selection.Contains(item.Node.ViewKey) && item.Node.CanEditLayout
+                : cards.Values.Where(item => selection.Contains(item.Node.ViewKey) && item.Node.CanEditLayout && (!Workspace || !Workspace.IsLocked(item.Node.NodeId))
                     && (item.Parent == null || !selection.Contains(item.Parent.Node.ViewKey)))
                     .Select(item => (item, item.Display, item.Parent?.Display ?? default)).ToArray();
         }
@@ -737,6 +984,7 @@ namespace DA2.AdventureFramework.Editor
                 bounds.size = Vector2.Max(size, ((SceneNode)parent.Node).ExpandedSize);
                 ApplyLayout(parent, bounds);
             }
+            if (geometryChanged && ShowMap) minimap.MarkDirtyRepaint();
             if (geometryChanged)
                 UpdatePreviewEdges();
         }
@@ -784,10 +1032,12 @@ namespace DA2.AdventureFramework.Editor
             var kind = gesture;
             var id = pointerId;
             gesture = Gesture.None;
+            QueueThumbnails();
             pointerId = -1;
             if (this.HasPointerCapture(id))
                 this.ReleasePointer(id);
 
+            if (ShowMap) minimap.MarkDirtyRepaint();
             if (kind == Gesture.Pan)
             {
                 if (commit)
@@ -870,11 +1120,17 @@ namespace DA2.AdventureFramework.Editor
             content.style.translate = new Translate(pan.x, pan.y);
             content.style.scale = new Scale(new Vector3(zoom, zoom, 1));
             MarkDirtyRepaint();
+            if (ShowMap) minimap.MarkDirtyRepaint();
             if (dense != (zoom >= .75f))
             {
                 dense = zoom >= .75f;
-                foreach (var card in cardOrder) Density(card);
+                foreach (var card in cardOrder)
+                {
+                    Density(card);
+                    if (!dense) HideThumbnail(card);
+                }
             }
+            QueueThumbnails();
             ZoomChanged?.Invoke(zoom);
         }
 
