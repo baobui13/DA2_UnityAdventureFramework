@@ -10,7 +10,7 @@ using UnityEngine.UIElements;
 
 namespace DA2.AdventureFramework.Editor
 {
-    internal sealed class AdventureCanvasWindow : EditorWindow
+    internal sealed partial class AdventureCanvasWindow : EditorWindow
     {
         private const string StylePath = "Packages/com.da2.adventure-framework/Editor/Canvas/AdventureCanvas.uss";
 
@@ -136,6 +136,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void RebuildWorkspace()
         {
+            ResetSearch();
             objectCatalog.Clear();
             objectGroups.Clear();
             gameplayLinks = Array.Empty<(GameplayPort, CanvasEdge)>();
@@ -147,7 +148,8 @@ namespace DA2.AdventureFramework.Editor
             if (subscribed)
                 return;
             subscribed = true;
-            SceneAssetChanges.Changed += QueueSceneRefresh;
+            EditorApplication.update += TickSearch;
+            SceneAssetChanges.Changed += SceneSourceChanged;
             ObjectAuthoring.Changed += QueueObjectSceneRefresh;
             Undo.undoRedoPerformed += OnUndoRedo;
             EditorApplication.playModeStateChanged += OnPlayModeStateChanged;
@@ -164,6 +166,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnDisable()
         {
+            ResetSearch();
             viewport?.LoseFocus();
             Unsubscribe();
             SaveUndoChanges();
@@ -174,7 +177,8 @@ namespace DA2.AdventureFramework.Editor
             if (!subscribed)
                 return;
             subscribed = false;
-            SceneAssetChanges.Changed -= QueueSceneRefresh;
+            EditorApplication.update -= TickSearch;
+            SceneAssetChanges.Changed -= SceneSourceChanged;
             ObjectAuthoring.Changed -= QueueObjectSceneRefresh;
             Undo.undoRedoPerformed -= OnUndoRedo;
             EditorApplication.playModeStateChanged -= OnPlayModeStateChanged;
@@ -214,6 +218,7 @@ namespace DA2.AdventureFramework.Editor
         {
             VisualElement root = rootVisualElement;
             viewport?.CancelGesture();
+            string previousQuery = search?.value ?? "";
             root.Clear();
             catalog ??= SceneCatalog.Reader;
             viewKey = CanvasPreferences.ViewKey(workspace);
@@ -226,6 +231,8 @@ namespace DA2.AdventureFramework.Editor
             toolbar.Add(new ToolbarButton(CreateScene) { text = "New Scene" });
             toolbar.Add(new ToolbarButton(Refresh) { text = "Refresh" });
             toolbar.Add(new ToolbarButton(FrameCurrentGraph) { text = "Frame All" });
+            toolbar.Add(backButton = new ToolbarButton(Back) { text = "Back" });
+            toolbar.Add(frameButton = new ToolbarButton(FrameSelection) { text = "Frame Selection" });
             zoomLabel = new Label("100%");
             zoomLabel.AddToClassList("adventure-zoom");
             toolbar.Add(zoomLabel);
@@ -243,10 +250,17 @@ namespace DA2.AdventureFramework.Editor
             hiddenMenu = new ToolbarMenu { text = "Hidden" };
             toolbar.Add(hiddenMenu);
             toolbar.Add(new ToolbarButton(ShowEdges) { text = "Edges" });
-            search = new ToolbarSearchField();
+            search = new ToolbarSearchField { name = "canvas-search" };
+            search.SetValueWithoutNotify(previousQuery);
             search.style.minWidth = 110;
-            search.RegisterValueChangedCallback(_ => DrawInspector());
+            search.RegisterValueChangedCallback(_ => ChangeSearch());
             toolbar.Add(search);
+            scopeMenu = new ToolbarMenu { text = whole ? "Whole Workspace" : "Current Canvas" };
+            scopeMenu.menu.AppendAction("Current Canvas", _ => ChangeScopeMode(false));
+            scopeMenu.menu.AppendAction("Whole Workspace", _ => ChangeScopeMode(true));
+            toolbar.Add(scopeMenu);
+            toolbar.Add(new ToolbarButton(ValidatePreview) { text = "Validate" });
+            AddOverflow(toolbar);
             root.Add(toolbar);
 
             var body = new VisualElement();
@@ -258,6 +272,7 @@ namespace DA2.AdventureFramework.Editor
             viewport.SelectionChanged += key => SelectNode(key, false);
             viewport.NodeActivated += key =>
             {
+                if (detail != null && (key == detail.Key || key == detail.Guid)) return;
                 if (workspace && workspace.Find(key)?.Status == SceneStatus.Available)
                     Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(ResolveScene(key).UnityGuid)));
             };
@@ -285,7 +300,10 @@ namespace DA2.AdventureFramework.Editor
             {
                 if (current == viewport) zoomLabel.text = $"{zoom:P0}";
             };
-            viewport.ContextMenuRequested += PopulateContextMenu;
+            viewport.ContextMenuRequested += (menu, node, point) =>
+            {
+                if (node is not TemporaryCard) PopulateContextMenu(menu, node, point);
+            };
             body.Add(viewport);
 
             var sidebar = new VisualElement();
@@ -371,6 +389,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void Refresh()
         {
+            InvalidateSearch(null);
             objectCatalog.Invalidate();
             RefreshProjection();
         }
@@ -425,8 +444,15 @@ namespace DA2.AdventureFramework.Editor
 
         private void QueueObjectRefresh()
         {
+            InvalidateSearch(null);
             objectCatalog.Invalidate();
             QueueRefresh();
+        }
+
+        private void SceneSourceChanged()
+        {
+            MarkOutdated();
+            QueueSceneRefresh();
         }
 
         private void QueueSceneRefresh()
@@ -447,7 +473,7 @@ namespace DA2.AdventureFramework.Editor
         private void ProcessRefresh()
         {
             refreshQueued = false;
-            if (operationDepth > 0)
+            if (operationDepth > 0 || viewport?.IsGesturing == true)
             {
                 QueueRefresh();
                 return;
@@ -465,25 +491,35 @@ namespace DA2.AdventureFramework.Editor
             {
                 switch (changes.GetEventType(i))
                 {
+                    case ObjectChangeKind.ChangeAssetObjectProperties:
+                        changes.GetChangeAssetObjectPropertiesEvent(i, out var assetChange);
+                        var asset = EditorUtility.EntityIdToObject(assetChange.instanceId);
+                        if (asset is GameConfig or ContentConfig or ObjectRuleSet or AudioLibrary or StateDefinitionsAsset or DialogueDefinition)
+                        {
+                            MarkOutdated();
+                            QueueObjectRefresh();
+                        }
+                        break;
                     case ObjectChangeKind.CreateGameObjectHierarchy:
                     case ObjectChangeKind.DestroyGameObjectHierarchy:
                     case ObjectChangeKind.ChangeGameObjectParent:
                     case ObjectChangeKind.UpdatePrefabInstances:
                     case ObjectChangeKind.ChangeGameObjectStructure:
                     case ObjectChangeKind.ChangeGameObjectStructureHierarchy:
+                        MarkOutdated();
                         QueueObjectRefresh();
                         return;
                     case ObjectChangeKind.ChangeGameObjectOrComponentProperties:
                         changes.GetChangeGameObjectOrComponentPropertiesEvent(i, out var change);
                         if (EditorUtility.EntityIdToObject(change.instanceId) is GameObject item)
                         {
-                            objectCatalog.Invalidate(item.scene);
-                            QueueRefresh();
+                            MarkOutdated();
+                            QueueObjectSceneRefresh(item.scene);
                         }
-                        else if (EditorUtility.EntityIdToObject(change.instanceId) is AdventureObjectIdentity identity)
+                        else if (EditorUtility.EntityIdToObject(change.instanceId) is Component identity)
                         {
-                            objectCatalog.Invalidate(identity.gameObject.scene);
-                            QueueRefresh();
+                            MarkOutdated();
+                            QueueObjectSceneRefresh(identity.gameObject.scene);
                         }
                         break;
                 }
@@ -499,19 +535,23 @@ namespace DA2.AdventureFramework.Editor
             foreach (var pair in objectCatalog.Project(workspace))
                 objectGroups.Add(pair.Key, pair.Value);
 
-            var selected = FindObjectNode(selectedObjectKey);
-            if (selected == null)
-                selectedObjectKey = null;
-            else
-                selectedGuid = selected.SceneGuid;
+            if (detail == null)
+            {
+                var selected = FindObjectNode(selectedObjectKey);
+                if (selected == null) selectedObjectKey = null;
+                else selectedGuid = selected.SceneGuid;
+            }
 
+            ReadVisible();
             RenderNodes();
             DrawInspector();
         }
 
         private void RenderNodes()
         {
-            var visible = workspace.Nodes.Where(node => !workspace.IsHidden(node.SceneGuid)).ToArray();
+            TemporaryCards(out var temporary, out var childCard);
+            var visible = workspace.Nodes.Where(node => !workspace.IsHidden(node.SceneGuid) &&
+                node.SceneGuid != temporary?.ViewKey).ToArray();
             var groups = objectGroups.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<ICanvasNode>)pair.Value);
             var closed = visible.Where(node => node.Collapsed && node.Status == SceneStatus.Available)
                 .ToDictionary(node => node.SceneGuid, node => node.NodeId);
@@ -523,7 +563,7 @@ namespace DA2.AdventureFramework.Editor
                 if (!string.IsNullOrEmpty(node.NodeId) && closed.TryGetValue(node.SceneGuid, out string parent))
                     proxies.TryAdd(node.NodeId, parent);
             gameplayLinks = GameplayLinks.Project(knownObjects, workspace).ToArray();
-            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(), proxies);
+            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(), proxies, temporary, childCard);
             viewport.SetSelectedEdge(selectedEdgeId);
             hiddenMenu.menu.MenuItems().Clear();
             foreach (var guid in workspace.HiddenSceneGuids)
@@ -551,10 +591,26 @@ namespace DA2.AdventureFramework.Editor
             return null;
         }
 
+        private void LeaveResults()
+        {
+            showingReport = false;
+            locating = null;
+            scan?.Stop();
+            stopped = false;
+            search?.SetValueWithoutNotify(string.Empty);
+            ClearDetail();
+        }
+
         private void SelectNode(string key) => SelectNode(key, true);
 
         private void SelectNode(string key, bool updateViewport)
         {
+            if (detail != null && key != null && (key == detail.Key || key == detail.Guid || key == detail.ViewKey))
+            {
+                DrawInspector();
+                return;
+            }
+            LeaveResults();
             selectedEdgeId = null;
             proxyEdgeIds = null;
             if (updateViewport)
@@ -567,16 +623,12 @@ namespace DA2.AdventureFramework.Editor
             {
                 selectedGuid = key;
                 selectedObjectKey = null;
-                if (search != null && !string.IsNullOrEmpty(search.value))
-                    search.SetValueWithoutNotify(string.Empty);
                 DrawInspector();
                 return;
             }
 
             selectedGuid = node.SceneGuid;
             selectedObjectKey = key;
-            if (search != null && !string.IsNullOrEmpty(search.value))
-                search.SetValueWithoutNotify(string.Empty);
             DrawInspector();
             if (node.Target)
             {
@@ -587,7 +639,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnHierarchySelection()
         {
-            if (!workspace || viewport == null)
+            if (!workspace || viewport == null || detail != null)
                 return;
 
             GameObject selected = Selection.activeGameObject;
@@ -615,10 +667,10 @@ namespace DA2.AdventureFramework.Editor
 
         private void SelectEdge(string edgeId)
         {
+            LeaveResults();
             selectedEdgeId = edgeId;
             selectedGuid = null;
             selectedObjectKey = null;
-            search.SetValueWithoutNotify(string.Empty);
             viewport.SetSelection(null);
             viewport.SetSelectedEdge(edgeId);
             DrawInspector();
@@ -685,18 +737,6 @@ namespace DA2.AdventureFramework.Editor
             var saved = workspace.ObjectLayouts.FirstOrDefault(child => child.NodeId == nodeId);
             return saved == null ? nodeId[..Mathf.Min(8, nodeId.Length)]
                 : $"{workspace.Find(saved.SceneGuid)?.Title ?? "Missing scene"} · {saved.DisplayTitle}";
-        }
-
-        private void DrawSearchResults(string text)
-        {
-            var matches = workspace.Nodes.Where(node => !workspace.IsHidden(node.SceneGuid)).Cast<ICanvasNode>()
-                .Concat(objectGroups.Values.SelectMany(group => group))
-                .Where(node => node.Title?.Contains(text, StringComparison.OrdinalIgnoreCase) == true)
-                .Take(25).ToArray();
-            if (matches.Length == 0)
-                inspector.Add(new Label("No matching visible nodes."));
-            foreach (var match in matches)
-                inspector.Add(new Button(() => SelectNode(match.ViewKey)) { text = match.Title });
         }
 
         private void AddPresentationLinkActions(DropdownMenu menu, ICanvasNode item)
@@ -919,6 +959,17 @@ namespace DA2.AdventureFramework.Editor
             if (!workspace)
             {
                 inspector.Add(new Button(GameSetupWindow.Open) { text = "Game Setup" });
+                return;
+            }
+            UpdateCommands();
+            if (showingReport && detail == null)
+            {
+                DrawReport();
+                return;
+            }
+            if (detail != null)
+            {
+                DrawDetail();
                 return;
             }
             if (!string.IsNullOrWhiteSpace(search?.value))
@@ -1287,13 +1338,18 @@ namespace DA2.AdventureFramework.Editor
             QueueSceneRefresh();
         }
 
-        private void OnPlayModeStateChanged(PlayModeStateChange state) => QueueSceneRefresh();
+        private void OnPlayModeStateChanged(PlayModeStateChange state)
+        {
+            ResetSearch();
+            QueueSceneRefresh();
+        }
 
         private void OnSceneOpened(Scene scene, OpenSceneMode mode) => QueueObjectSceneRefresh(scene);
         private void OnSceneClosed(Scene scene) => QueueObjectSceneRefresh(scene);
 
         private void QueueObjectSceneRefresh(Scene scene)
         {
+            InvalidateSearch(scene.IsValid() ? AssetDatabase.AssetPathToGUID(scene.path) : null);
             objectCatalog.Invalidate(scene);
             QueueRefresh();
         }

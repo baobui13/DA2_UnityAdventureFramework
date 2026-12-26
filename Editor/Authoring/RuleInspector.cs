@@ -8,7 +8,7 @@ namespace DA2.AdventureFramework.Editor
     internal static class RuleInspector
     {
         public static void Draw(VisualElement host, ObjectRuleSet set, Action refresh,
-            Func<GameplayPort, VisualElement> portView, ContentConfig content)
+            Func<GameplayPort, VisualElement> portView, ContentConfig content, string focusRule = null)
         {
             var editor = new VisualElement { name = "rule-inspector" };
             host.Add(editor);
@@ -42,6 +42,15 @@ namespace DA2.AdventureFramework.Editor
                     string ruleId = rule.FindPropertyRelative("ruleId").stringValue;
                     var panel = new Foldout { text = $"Rule {r + 1}" };
                     triggerPanel.Add(panel);
+                    if (!string.IsNullOrEmpty(focusRule))
+                    {
+                        panel.value = ruleId == focusRule;
+                        if (panel.value)
+                        {
+                            triggerPanel.value = true;
+                            panel.schedule.Execute(() => panel.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(panel));
+                        }
+                    }
                     Field(panel, rule, "enabled", "Enabled");
                     var reorder = new VisualElement();
                     reorder.style.flexDirection = FlexDirection.Row;

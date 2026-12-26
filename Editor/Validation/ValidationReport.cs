@@ -59,6 +59,14 @@ namespace DA2.AdventureFramework.Editor
             !path.Contains('\\') && !path.Any(char.IsControl) &&
             !path.Split('/').Any(segment => string.IsNullOrWhiteSpace(segment) || segment == "." || segment == "..");
 
+        internal static void SelectSource(AdventureDiagnostic diagnostic)
+        {
+            var source = LocateAsset(diagnostic, out _, out _);
+            if (!source) return;
+            Selection.activeObject = source;
+            EditorGUIUtility.PingObject(source);
+        }
+
         internal static bool OpenFix(AdventureDiagnostic diagnostic)
         {
             var asset = LocateAsset(diagnostic, out string path, out string detail);

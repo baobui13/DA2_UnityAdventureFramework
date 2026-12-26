@@ -175,7 +175,7 @@ namespace DA2.AdventureFramework.Editor
 
         public void SetNodes(IReadOnlyList<SceneNode> nodes, string selected,
             IReadOnlyDictionary<string, IReadOnlyList<ICanvasNode>> groups, Action<string> toggle,
-            IReadOnlyList<CanvasEdge> projectedEdges, IReadOnlyDictionary<string, string> collapsedChildren)
+            IReadOnlyList<CanvasEdge> projectedEdges, IReadOnlyDictionary<string, string> collapsedChildren, ICanvasNode temporary = null, ICanvasNode childCard = null)
         {
             CancelGesture();
             toggleScene = toggle;
@@ -204,6 +204,19 @@ namespace DA2.AdventureFramework.Editor
             foreach (var scene in nodes)
                 if (!groups.ContainsKey(scene.SceneGuid))
                     cardLayouts.Add(new CardLayout(scene, scene.Layout));
+
+            if (temporary != null)
+            {
+                if (childCard == null) cardLayouts.Add(new CardLayout(temporary, temporary.Layout));
+                else
+                {
+                    var bounds = GetFrameBounds(temporary.Layout, new[] { childCard }, out var offset);
+                    cardLayouts.Add(new CardLayout(temporary, bounds, minimum: bounds, expanded: true));
+                    var rect = childCard.Layout;
+                    rect.position += offset;
+                    cardLayouts.Add(new CardLayout(childCard, rect, temporary.ViewKey, offset));
+                }
+            }
 
             if (CanReuseCards())
             {
@@ -249,7 +262,7 @@ namespace DA2.AdventureFramework.Editor
         }
 
         private bool HasToggle(CardLayout layout) =>
-            layout.ParentKey == null && toggleScene != null && !layout.Node.HasWarning;
+            layout.ParentKey == null && toggleScene != null && layout.Node.CanEditLayout && !layout.Node.HasWarning;
 
         internal static Rect GetFrameBounds(Rect scene, IReadOnlyList<ICanvasNode> children, out Vector2 offset)
         {
@@ -418,6 +431,34 @@ namespace DA2.AdventureFramework.Editor
             zoom = Mathf.Clamp(scale, MinimumZoom, MaximumZoom);
             pan = cursor - anchor * zoom;
             UpdateTransform();
+        }
+
+        internal float Scale => zoom;
+        internal bool Ready => layout.width > 48 && layout.height > 48 && float.IsFinite(layout.width + layout.height);
+
+        internal void RestoreSelection(IEnumerable<string> keys, string preferred)
+        {
+            selection.Clear();
+            selection.UnionWith(keys.Where(cards.ContainsKey));
+            primary = selection.Contains(preferred) ? preferred : selection.FirstOrDefault();
+            DrawSelection();
+        }
+
+        internal bool FrameKeys(IEnumerable<string> keys, out bool clipped)
+        {
+            clipped = false;
+            var bounds = keys.Where(cards.ContainsKey).Select(key => cards[key].World).ToArray();
+            if (!Ready || bounds.Length == 0) return false;
+            var min = bounds.Select(r => r.min).Aggregate(Vector2.Min);
+            var max = bounds.Select(r => r.max).Aggregate(Vector2.Max);
+            var extent = max - min;
+            float fit = Mathf.Min((layout.width - 48) / extent.x, (layout.height - 48) / extent.y);
+            if (!float.IsFinite(fit) || fit <= 0) return false;
+            clipped = fit < MinimumZoom;
+            float scale = Mathf.Clamp(fit, MinimumZoom, MaximumZoom);
+            SetView(layout.size * .5f - (min + max) * (.5f * scale), scale);
+            ViewCommitted?.Invoke(pan, zoom);
+            return true;
         }
 
         public void Frame(IReadOnlyList<ICanvasNode> nodes)

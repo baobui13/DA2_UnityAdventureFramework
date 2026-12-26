@@ -41,6 +41,13 @@ Each workspace saves group sizes, collapsed state and presentation links. Pan, z
 
 To discover the package's Edit Mode tests in a consuming project, add `com.da2.adventure-framework` to the project's `testables` array, then open **Window > General > Test Runner**.
 
+## Find a node or fix a diagnostic
+
+1. Search **Current Canvas** for visible nodes. Choose **Whole Workspace** to include hidden groups, closed scenes in the scope folder and scenes registered with this game. Enter a name, ID, prefab path, action or cue. **Stop** pauses between scenes. **Retry** reads missing results. Each page shows up to 25 matches.
+2. Click a match or press Enter on it. A **Temporary** card is read-only. Use **Open for Editing** to open the scene additively and check the target again. Resolve duplicate IDs before editing.
+3. Use **Validate** for the same Preview report as Validate Game. Choose an issue to look up its owner, or **Select source asset** if the owner is ambiguous. Run **Validate** again when the report says **Out of date**.
+4. Use **Frame Selection** for one or more selected cards. **Back** restores the previous view and results while keeping your edits and open scenes. Narrow windows place extra commands under **More**.
+
 ## Author prefabs and scene objects
 
 Select a Scene Node in the Adventure Canvas and choose **Objects** from its inspector or context menu.
