@@ -21,6 +21,7 @@ namespace DA2.AdventureFramework.Editor
             ClearDetail();
             scan?.Stop();
             locating = null;
+            cachedDetails = null;
             Report = GameValidator.Validate(workspace.Game);
             reportVersion++;
             Outdated = false;

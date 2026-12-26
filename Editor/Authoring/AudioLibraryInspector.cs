@@ -15,6 +15,17 @@ namespace DA2.AdventureFramework.Editor
         private static AudioLibraryInspector owner;
         internal bool OwnsPreview => owner == this;
 
+        internal static void SelectProfile(AudioLibrary library, SceneId id)
+        {
+            using var data = new SerializedObject(library);
+            var profiles = data.FindProperty("profiles");
+            profiles.isExpanded = true;
+            for (int i = 0; i < library.Profiles.Count; i++)
+                profiles.GetArrayElementAtIndex(i).isExpanded = id.IsValid && library.Profiles[i]?.SceneId == id;
+            Selection.activeObject = library;
+            EditorGUIUtility.PingObject(library);
+        }
+
         private void OnEnable()
         {
             AssemblyReloadEvents.beforeAssemblyReload += StopPreview;

@@ -136,6 +136,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void RebuildWorkspace()
         {
+            ResetSceneDetails();
             ResetUsages();
             ResetLinkFilters();
             ResetSearch();
@@ -150,6 +151,7 @@ namespace DA2.AdventureFramework.Editor
             if (subscribed)
                 return;
             subscribed = true;
+            EditorBuildSettings.sceneListChanged += RefreshBuildDetails;
             EditorApplication.update += TickSearch;
             SceneAssetChanges.Changed += SceneSourceChanged;
             ObjectAuthoring.Changed += QueueObjectSceneRefresh;
@@ -176,6 +178,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnDisable()
         {
+            ResetSceneDetails();
             ResetUsages();
             ResetLinkFilters();
             ResetSearch();
@@ -190,6 +193,7 @@ namespace DA2.AdventureFramework.Editor
             if (!subscribed)
                 return;
             subscribed = false;
+            EditorBuildSettings.sceneListChanged -= RefreshBuildDetails;
             EditorApplication.update -= TickSearch;
             SceneAssetChanges.Changed -= SceneSourceChanged;
             ObjectAuthoring.Changed -= QueueObjectSceneRefresh;
@@ -586,6 +590,7 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
 
+            cachedDetails = null;
             if (sceneRefreshPending)
                 Refresh();
             else
@@ -601,6 +606,7 @@ namespace DA2.AdventureFramework.Editor
                     case ObjectChangeKind.ChangeAssetObjectProperties:
                         changes.GetChangeAssetObjectPropertiesEvent(i, out var assetChange);
                         var asset = EditorUtility.EntityIdToObject(assetChange.instanceId);
+                        if (asset && asset == detailsProfile) RefreshBuildDetails();
                         if (asset is GameConfig or ContentConfig or ObjectRuleSet or AudioLibrary or StateDefinitionsAsset or DialogueDefinition or ContentMigration)
                         {
                             MarkOutdated();
@@ -942,7 +948,7 @@ namespace DA2.AdventureFramework.Editor
                 DrawInspector();
         }
 
-        private void Select(string guid) => SelectNode(guid);
+        internal void Select(string guid) => SelectNode(guid);
 
         private void SelectEdge(string edgeId)
         {
@@ -1437,6 +1443,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void DrawInspector()
         {
+            CancelSceneDetails();
             inspector.Clear();
             sceneNameField = null;
             nodePositionField = null;
@@ -1540,6 +1547,7 @@ namespace DA2.AdventureFramework.Editor
                 move.SetValueWithoutNotify(null);
             });
             inspector.Add(move);
+            DrawSceneDetails(node);
             DrawGameplaySceneActions(node);
             var objects = new Button(() => Run(() => AdventureObjectsWindow.Open(ResolveScene(node.SceneGuid), game: workspace.Game)))
                 { text = "Objects" };
@@ -1612,10 +1620,6 @@ namespace DA2.AdventureFramework.Editor
                 inspector.Add(new Label("Entry Scene"));
             else if (node.Status == SceneStatus.Available)
                 inspector.Add(new Button(() => Run(() => ChangeEntry(node.SceneGuid))) { text = "Set as Entry" });
-            var profile = UnityEditor.Build.Profile.BuildProfile.GetActiveBuildProfile();
-            if (node.Status == SceneStatus.Available && !GameValidator.EffectiveScenes(profile).Contains(node.AssetPath))
-                inspector.Add(new HelpBox("Not included in " + (profile ? profile.name : "global Build Settings") +
-                    ". Check the build scene list.", HelpBoxMessageType.Warning));
             var unregister = new Button(() => Run(() => ShowSceneResult(
                 GameplaySceneCommands.Unregister(game, registration.SceneId)))) { text = "Unregister Scene" };
             unregister.SetEnabled(registration.SceneId != game.EntrySceneId);
@@ -1668,6 +1672,7 @@ namespace DA2.AdventureFramework.Editor
             sceneCommandDiagnostic = result.Diagnostic;
             if (result.Status is CommandStatus.Success or CommandStatus.PartialSuccess)
             {
+                cachedDetails = null;
                 Usages.Invalidate();
                 MarkOutdated();
                 RefreshProjection(placedGuid, placement);
@@ -2050,6 +2055,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnPlayModeStateChanged(PlayModeStateChange state)
         {
+            ResetSceneDetails();
             ResetUsages();
             ResetLinkFilters();
             ResetSearch();

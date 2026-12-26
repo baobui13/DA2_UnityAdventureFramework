@@ -4,6 +4,7 @@ using NUnit.Framework;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
+using UnityEngine.UIElements;
 using UnityEngine.SceneManagement;
 
 namespace DA2.AdventureFramework.Editor.Tests
@@ -60,6 +61,153 @@ namespace DA2.AdventureFramework.Editor.Tests
             canvas.Initialize(config, path);
             canvas.Reconcile(path);
             return canvas;
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator SceneDetailsCanvasTracksRenameMissingAndRelink()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "RelinkDetails")));
+            var registration = canvas.Game.Scenes.Last();
+            string guid = registration.UnityGuid;
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            string Text() => string.Join(" ", window.rootVisualElement.Query<Label>().ToList().Select(l => l.text));
+            System.Collections.IEnumerator Expect(string value)
+            {
+                double until = EditorApplication.timeSinceStartup + 4;
+                while (EditorApplication.timeSinceStartup < until)
+                {
+                    yield return null;
+                    if (window.rootVisualElement.Q<Button>("details-game") != null && Text().Contains(value)) yield break;
+                }
+                Assert.Fail(value + " not found in " + Text());
+            }
+            try
+            {
+                window.ShowUtility();
+                window.Bind(canvas, SceneCatalog.Reader);
+                window.Select(guid);
+                yield return Expect("gardenAmbience");
+                var rename = SceneAssetCommands.Rename(guid, "Courtyard");
+                Assert.That(rename.Status, Is.EqualTo(CommandStatus.Success));
+                yield return Expect("Courtyard.unity");
+                string path = AssetDatabase.GUIDToAssetPath(guid);
+                string replacement = canvas.Folder + "/NewGarden.unity";
+                Assert.That(AssetDatabase.CopyAsset(path, replacement), Is.True);
+                Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
+                yield return Expect("Missing scene asset");
+                Assert.That(window.rootVisualElement.Q<Button>("details-audio"), Is.Not.Null);
+                string next = AssetDatabase.AssetPathToGUID(replacement);
+                var relink = GameplaySceneCommands.Relink(canvas.Game, registration.SceneId, next, (_, _) => true);
+                Assert.That(relink.Status, Is.EqualTo(CommandStatus.Success));
+                window.ShowSceneResult(relink);
+                yield return Expect("No unique registration");
+                window.Select(next);
+                yield return Expect("gardenAmbience");
+                Assert.That(Text(), Does.Contain(registration.SceneId.ToString()));
+            }
+            finally { window.Close(); }
+        }
+
+        [UnityEngine.TestTools.UnityTest]
+        public System.Collections.IEnumerator SceneDetailsCanvasFollowsSelectionEditsAndReopen()
+        {
+            var first = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "First")));
+            var second = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Second")));
+            var target = second.Game.Scenes.Last();
+            var guid = target.UnityGuid;
+            var audio = second.Game.ContentConfig.Audio;
+            var previous = Selection.activeObject;
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            var root = window.rootVisualElement;
+            void Click(string name)
+            {
+                var button = root.Q<Button>(name);
+                Assert.That(button, Is.Not.Null, name);
+                using var evt = NavigationSubmitEvent.GetPooled();
+                evt.target = button;
+                button.SendEvent(evt);
+            }
+            System.Collections.IEnumerator WaitForDetails(string expected = null)
+            {
+                double until = EditorApplication.timeSinceStartup + 4;
+                while (EditorApplication.timeSinceStartup < until)
+                {
+                    yield return null;
+                    if (root.Q<Button>("details-game") != null && (expected == null || Text().Contains(expected))) yield break;
+                }
+                Assert.Fail("Scene Details pending · " + string.Join(" ", root.Query<Label>().ToList().Select(l => l.text)));
+            }
+            string Text() => string.Join(" ", root.Q("scene-details").Query<Label>().ToList().Select(l => l.text));
+            try
+            {
+                window.ShowUtility();
+                window.Bind(first, SceneCatalog.Reader);
+                window.Select(first.Game.Scenes.Last().UnityGuid);
+                window.Bind(second, SceneCatalog.Reader);
+                window.Select(second.Game.Scenes.First().UnityGuid);
+                window.Select(guid);
+                yield return WaitForDetails();
+                Assert.That(Text(), Does.Contain(target.SceneId.ToString()).And.Not.Contain(first.Game.Scenes.Last().SceneId.ToString()));
+                Assert.That(Text(), Does.Contain("gardenMusic"));
+                Click("details-game");
+                Assert.That(Selection.activeObject, Is.EqualTo(second.Game));
+                Click("details-audio");
+                Assert.That(Selection.activeObject, Is.EqualTo(audio));
+                using (var data = new SerializedObject(audio))
+                {
+                    var profiles = data.FindProperty("profiles");
+                    Assert.That(profiles.GetArrayElementAtIndex(1).isExpanded, Is.True);
+                    Assert.That(profiles.GetArrayElementAtIndex(0).isExpanded, Is.False);
+                }
+                Undo.IncrementCurrentGroup();
+                using (var data = new SerializedObject(audio))
+                {
+                    data.FindProperty("profiles").GetArrayElementAtIndex(1).FindPropertyRelative("music").stringValue = "changedMusic";
+                    data.ApplyModifiedProperties();
+                }
+                Undo.FlushUndoRecordObjects();
+                yield return WaitForDetails("changedMusic");
+                Undo.PerformUndo();
+                yield return WaitForDetails("gardenMusic");
+                var profile = Spikes.BuildContextSpikeTests.CreateLinuxProfile(folder, "Other");
+                profile.overrideGlobalScenes = true;
+                profile.scenes = Array.Empty<EditorBuildSettingsScene>();
+                root.Q<EnumField>("details-list").value = SceneBuildContext.Profile;
+                root.Q<UnityEditor.UIElements.ObjectField>("details-profile").value = profile;
+                Assert.That(Text(), Does.Contain("Absent"));
+                Click("details-build");
+                Assert.That(Selection.activeObject, Is.EqualTo(profile));
+                window.SetSceneBuildContext(SceneBuildContext.Explicit, null, new[] { AssetDatabase.GUIDToAssetPath(guid) });
+                Assert.That(Text(), Does.Contain("Included [0]"));
+                var active = SceneManager.GetActiveScene();
+                Click("details-Camera");
+                Assert.That(Selection.activeObject, Is.TypeOf<Camera>());
+                Assert.That(((Camera)Selection.activeObject).gameObject.scene.path, Is.EqualTo(AssetDatabase.GUIDToAssetPath(guid)));
+                Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(active));
+                window.Select(guid);
+                window.Close();
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.ShowUtility();
+                root = window.rootVisualElement;
+                window.Bind(second, SceneCatalog.Reader);
+                window.Select(guid);
+                yield return WaitForDetails();
+                Assert.That(root.Query("scene-details").ToList().Count, Is.EqualTo(1));
+                foreach (var kind in new[] { "Listener", "Gameplay root", "Scene Entry" })
+                {
+                    window.Select(guid);
+                    yield return WaitForDetails();
+                    Click("details-" + kind);
+                    Assert.That(Selection.activeObject.GetType(), Is.EqualTo(kind == "Listener" ? typeof(AudioListener) :
+                        kind == "Gameplay root" ? typeof(Transform) : typeof(AdventureSceneEntry)));
+                }
+            }
+            finally
+            {
+                if (window) window.Close();
+                Selection.activeObject = previous;
+                Undo.ClearUndo(audio);
+            }
         }
 
         [Test]
