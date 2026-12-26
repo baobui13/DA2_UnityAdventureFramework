@@ -2,6 +2,7 @@ using System;
 using System.Linq;
 using NUnit.Framework;
 using UnityEngine;
+using UnityEditor;
 
 namespace DA2.AdventureFramework.Editor.Tests
 {
@@ -9,6 +10,129 @@ namespace DA2.AdventureFramework.Editor.Tests
     {
         const string Owner = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         const string Id = "key05";
+
+        [Test]
+        public void PickerFiltersCueScopeAndChoiceAndRestoresBrokenValues()
+        {
+            var config = ScriptableObject.CreateInstance<ContentConfig>();
+            var dialogue = ScriptableObject.CreateInstance<DialogueDefinition>();
+            var audio = ScriptableObject.CreateInstance<AudioLibrary>();
+            var state = ScriptableObject.CreateInstance<StateDefinitionsAsset>();
+            try
+            {
+                JsonUtility.FromJsonOverwrite(@"{""items"":[{""itemId"":""coin"",""maxStack"":2}],
+                    ""flags"":[{""flagId"":""seen""}]}", state);
+                JsonUtility.FromJsonOverwrite(@"{""cues"":[{""cueId"":""music""},{""cueId"":""bell"",""category"":2},
+                    {""cueId"":""local"",""category"":2,""spatial"":true}]}", audio);
+                SetChoice(dialogue, new RuleCondition(ConditionKind.HasItem, "broken"));
+                // This choice is conditional. Give the dialogue a guaranteed exit as well.
+                using (var graph = new SerializedObject(dialogue))
+                {
+                    graph.FindProperty("nodes.Array.data[0].canClose").boolValue = true;
+                    graph.ApplyModifiedPropertiesWithoutUndo();
+                }
+                using (var data = new SerializedObject(config))
+                {
+                    data.FindProperty("stateDefinitions").objectReferenceValue = state;
+                    data.FindProperty("audio").objectReferenceValue = audio;
+                    var list = data.FindProperty("dialogues");
+                    list.arraySize = 1;
+                    list.GetArrayElementAtIndex(0).objectReferenceValue = dialogue;
+                    data.ApplyModifiedPropertiesWithoutUndo();
+                }
+                var fields = new ReferenceFields(default);
+                fields.Read(dialogue);
+                var item = fields.Rows[1];
+                CollectionAssert.AreEqual(new[] { "coin" }, ReferencePicker.Options(item, config, null));
+                CollectionAssert.AreEqual(new[] { "seen" }, ReferencePicker.Options(fields.Rows[2], config, null));
+                Assert.False(ReferencePicker.Apply(dialogue, item, config, null, null));
+                Assert.False(ReferencePicker.Apply(dialogue, item, config, null, "seen"));
+                Assert.AreEqual("broken", dialogue.Nodes[0].Choices[0].Conditions[0].Operand);
+                Undo.IncrementCurrentGroup();
+                Assert.True(ReferencePicker.Apply(dialogue, item, config, null, "coin"));
+                var after = new ReferenceFields(default);
+                after.Read(dialogue);
+                Assert.AreEqual(item.Location, after.Rows.Single(r => r.Key.Id == "coin").Location);
+                Undo.PerformUndo();
+                Assert.AreEqual("broken", dialogue.Nodes[0].Choices[0].Conditions[0].Operand);
+                foreach (bool global in new[] { false, true })
+                {
+                    var reader = new ReferenceFields(default);
+                    reader.Members(default, default, Array.Empty<RuleCondition>(), new[] {
+                        new RuleAction("audio", ActionKind.PlayAudio, new ActionArgs("bad", globalAfterTransition: global)),
+                        new RuleAction("talk", ActionKind.StartDialogue, new ActionArgs("bad")) });
+                    CollectionAssert.AreEqual(global ? new[] { "bell" } : new[] { "bell", "local" },
+                        ReferencePicker.Options(reader.Rows[0], config, null));
+                    CollectionAssert.AreEqual(new[] { Id }, ReferencePicker.Options(reader.Rows[1], config, null));
+                    foreach (var row in reader.Rows)
+                    {
+                        var loc = row.Location;
+                        loc.ChoiceId = "pick";
+                        Assert.False(ReferencePicker.Supported(new UsageRow(row.Key, loc, row.Context, row.Role, row.Raw, null)));
+                    }
+                }
+            }
+            finally
+            {
+                Undo.ClearUndo(dialogue);
+                foreach (var asset in new ScriptableObject[] { config, dialogue, state, audio })
+                    UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
+        public void DialoguePickerExcludesBrokenGraphsAndDuplicateIds()
+        {
+            var config = ScriptableObject.CreateInstance<ContentConfig>();
+            var first = ScriptableObject.CreateInstance<DialogueDefinition>();
+            var second = ScriptableObject.CreateInstance<DialogueDefinition>();
+            try
+            {
+                using var data = new SerializedObject(config);
+                var list = data.FindProperty("dialogues");
+                list.arraySize = 2;
+                list.GetArrayElementAtIndex(0).objectReferenceValue = first;
+                list.GetArrayElementAtIndex(1).objectReferenceValue = second;
+                data.ApplyModifiedPropertiesWithoutUndo();
+                const string valid = @"{""dialogueId"":""talk"",""entryNodeId"":""start"",""nodes"":[
+                    {""nodeId"":""start"",""text"":""Hello"",""next"":""End"",""choices"":[]}]}";
+                JsonUtility.FromJsonOverwrite(valid, first);
+                JsonUtility.FromJsonOverwrite(@"{""dialogueId"":""missingEntry""}", second);
+                var fields = new ReferenceFields(default);
+                fields.Members(default, default, Array.Empty<RuleCondition>(), new[] {
+                    new RuleAction("talk", ActionKind.StartDialogue, new ActionArgs("broken")) });
+                CollectionAssert.AreEqual(new[] { "talk" }, ReferencePicker.Options(fields.Rows[0], config, null));
+                JsonUtility.FromJsonOverwrite(valid, second);
+                Assert.IsEmpty(ReferencePicker.Options(fields.Rows[0], config, null));
+            }
+            finally
+            {
+                foreach (var asset in new ScriptableObject[] { config, first, second })
+                    UnityEngine.Object.DestroyImmediate(asset);
+            }
+        }
+
+        [Test]
+        public void AnimationPickerRequiresCurrentSceneAndOwner()
+        {
+            var folder = "Assets/Picker" + Guid.NewGuid().ToString("N");
+            AssetDatabase.CreateFolder("Assets", folder.Substring(7));
+            try
+            {
+                var game = KitchenGardenFixture.Create(folder, false);
+                var index = new UsageIndex();
+                index.Begin(game, "picker");
+                while (index.Running) index.Tick(index.Generation);
+                var row = index.Rows.First(r => r.Key.Kind == ReferenceKind.AnimationCue && r.Role == UsageRole.Direct);
+                CollectionAssert.Contains(ReferencePicker.Options(row, game.ContentConfig, index), "OpenDoor", index.Status);
+                var other = new ReferenceKey(game.GameId, ReferenceKind.AnimationCue, "OpenDoor", Owner);
+                Assert.IsEmpty(ReferencePicker.Options(new UsageRow(other, row.Location, row.Context, row.Role, row.Raw, null),
+                    game.ContentConfig, index));
+                index.Cancel();
+                Assert.IsEmpty(ReferencePicker.Options(row, game.ContentConfig, index));
+            }
+            finally { AssetDatabase.DeleteAsset(folder); }
+        }
 
         [Test]
         public void EveryKindHasAnExplicitClassification()

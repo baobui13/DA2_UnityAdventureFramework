@@ -136,17 +136,22 @@ namespace DA2.AdventureFramework.Editor
 
         string Compatibility(UsageRow row)
         {
-            var content = Workspace.Game.ContentConfig;
+            return Compatibility(row, Workspace.Game.ContentConfig, Index, Before, After);
+        }
+
+        internal static string Compatibility(UsageRow row, ContentConfig content, UsageIndex index,
+            ReferenceKey before, ReferenceKey after)
+        {
             var action = row.Location.Field.StartsWith("action.", StringComparison.Ordinal)
                 ? JsonUtility.FromJson<RuleAction>(row.Context.MemberSnapshot) : null;
             var condition = row.Location.Field == "condition.operand"
                 ? JsonUtility.FromJson<RuleCondition>(row.Context.MemberSnapshot) : null;
-            if (Before.Kind == ReferenceKind.Item && action != null &&
-                action.Args.Quantity > content.StateDefinitions.Items.Single(i => i.ItemId == After.Id).MaxStack)
+            if (before.Kind == ReferenceKind.Item && action != null &&
+                action.Args.Quantity > content.StateDefinitions.Items.Single(i => i.ItemId == after.Id).MaxStack)
                 return "The quantity exceeds the destination item's stack limit.";
-            if (Before.Kind == ReferenceKind.AudioCue)
+            if (before.Kind == ReferenceKind.AudioCue)
             {
-                var cue = content.Audio.Cues.Single(c => c.CueId == After.Id);
+                var cue = content.Audio.Cues.Single(c => c.CueId == after.Id);
                 var category = row.Location.Field switch
                 {
                     "profiles.music" => AudioCategory.Music, "profiles.ambience" => AudioCategory.Ambience,
@@ -156,25 +161,25 @@ namespace DA2.AdventureFramework.Editor
                 if (cue.Spatial && action?.Args.GlobalAfterTransition == true)
                     return "A global cue cannot use spatial audio.";
             }
-            if (Before.Kind == ReferenceKind.Flag)
+            if (before.Kind == ReferenceKind.Flag)
             {
                 var flags = content.StateDefinitions.Flags;
-                if ((action?.Args.Value.Type ?? condition?.Value.Type) != flags.Single(f => f.FlagId == After.Id).ValueType)
+                if ((action?.Args.Value.Type ?? condition?.Value.Type) != flags.Single(f => f.FlagId == after.Id).ValueType)
                     return "Incompatible flag type.";
             }
-            if (Before.Kind == ReferenceKind.Object && action?.Kind != ActionKind.PlayAnimation)
+            if (before.Kind == ReferenceKind.Object && action?.Kind != ActionKind.PlayAnimation)
             {
                 var state = action?.Args.ObjectState ?? condition?.ObjectState;
-                if (!state.HasValue || !Index.SupportsState(After.Id, state.Value))
+                if (!state.HasValue || !index.SupportsState(after.Id, state.Value))
                     return "This state does not exist on the target object.";
             }
-            if (Before.Kind == ReferenceKind.Object && row.Location.ExpectedKind == nameof(ActionKind.PlayAnimation))
+            if (before.Kind == ReferenceKind.Object && row.Location.ExpectedKind == nameof(ActionKind.PlayAnimation))
             {
-                var cue = Index.Rows.Single(r => r.Location.Source == row.Location.Source &&
+                var cue = index.Rows.Single(r => r.Location.Source == row.Location.Source &&
                     r.Location.RuleId == row.Location.RuleId && r.Location.MemberId == row.Location.MemberId &&
                     r.Location.Field == "action.args.text" && r.Context.Equals(row.Context));
-                var key = new ReferenceKey(Before.Game, ReferenceKind.AnimationCue, cue.Raw, After.Id);
-                if (Index.Find(key).Count(r => r.Role == UsageRole.Definition && r.Context.SceneGuid == row.Context.SceneGuid) != 1)
+                var key = new ReferenceKey(before.Game, ReferenceKind.AnimationCue, cue.Raw, after.Id);
+                if (index.Find(key).Count(r => r.Role == UsageRole.Definition && r.Context.SceneGuid == row.Context.SceneGuid) != 1)
                     return "The destination does not support this animation in the source scene.";
             }
             return null;
