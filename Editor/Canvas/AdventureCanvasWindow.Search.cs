@@ -28,6 +28,7 @@ namespace DA2.AdventureFramework.Editor
             more.menu.AppendAction("Reset Local Preferences", _ => CanvasPreferences.Reset(() => workspace));
             more.menu.AppendAction("Snap", _ => snap.value = !snap.value,
                 _ => snap.value ? DropdownMenuAction.Status.Checked : DropdownMenuAction.Status.Normal);
+            more.menu.AppendAction("Find Usages", _ => ShowUsages(new ReferenceKey(default, usageKind, usageId, usageOwner)));
             more.menu.AppendAction("Edges", _ => ShowEdges());
             more.menu.AppendAction("Frame Selection", _ => FrameSelection(), _ =>
                 frameButton.enabledSelf ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
@@ -72,6 +73,7 @@ namespace DA2.AdventureFramework.Editor
 
         void InvalidateSearch(string guid)
         {
+            if (!string.IsNullOrEmpty(guid)) Usages.Invalidate();
             scan?.Invalidate(guid);
             if (scan != null && !scan.Current) ResetSearch();
         }
@@ -146,6 +148,7 @@ namespace DA2.AdventureFramework.Editor
 
         void ChangeSearch()
         {
+            showUsages = false;
             showingReport = false;
             locating = null;
             ClearDetail();
@@ -169,6 +172,7 @@ namespace DA2.AdventureFramework.Editor
         {
             if (workspace && sourceKey != CanvasSearch.Source(workspace))
             {
+                ResetUsages();
                 ResetSearch();
                 QueueSceneRefresh();
                 return;
@@ -182,6 +186,7 @@ namespace DA2.AdventureFramework.Editor
                 ProcessRefresh();
                 return;
             }
+            if (Usages.Running) { TickUsages(); return; }
             if (pendingNavigation is { } request && viewport.Ready)
                 Navigate(request.Row, request.Rule);
             if (scan == null) return;

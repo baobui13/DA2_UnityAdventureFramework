@@ -33,6 +33,7 @@ namespace DA2.AdventureFramework.Editor
 
         void MarkOutdated()
         {
+            Usages.Invalidate();
             if (Report == null || Outdated) return;
             Outdated = true;
             if (errorsFilter != null) SyncFilters();

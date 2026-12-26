@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine.UIElements;
@@ -8,7 +9,8 @@ namespace DA2.AdventureFramework.Editor
     internal static class RuleInspector
     {
         public static void Draw(VisualElement host, ObjectRuleSet set, Action refresh,
-            Func<GameplayPort, VisualElement> portView, ContentConfig content, string focusRule = null)
+            Func<GameplayPort, VisualElement> portView, ContentConfig content, string focusRule = null,
+            Action<UsageRow> find = null, FieldLocator? focus = null)
         {
             var editor = new VisualElement { name = "rule-inspector" };
             host.Add(editor);
@@ -25,6 +27,41 @@ namespace DA2.AdventureFramework.Editor
 
             foreach (string warning in RuleAuthoring.Warnings(set))
                 editor.Add(new HelpBox(warning, HelpBoxMessageType.Warning));
+
+            ReferenceFields ReadFields()
+            {
+                var result = new ReferenceFields(default);
+                if (find != null && set)
+                    result.Read(set, new UsageContext { OwnerId = set.OwnerObjectId });
+                return result;
+            }
+
+            var fields = ReadFields().Rows.ToLookup(row => (row.Location.RuleId, row.Location.MemberId,
+                row.Location.Field.StartsWith("condition.", StringComparison.Ordinal)));
+            void Usages(Foldout parent, string ruleId, string memberId, bool condition)
+            {
+                foreach (var row in fields[(ruleId, memberId, condition)])
+                {
+                    var loc = row.Location;
+                    var button = new Button(() =>
+                    {
+                        // Bound edits can land before the inspector is rebuilt. Resolve by ID, never by array index.
+                        var current = ReadFields().Rows.Where(r => r.Location.Equals(loc)).Take(2).ToArray();
+                        if (current.Length == 1) find(current[0]);
+                        else refresh();
+                    }) { text = "Find Usages · " + row.Key.Kind };
+                    parent.Add(button);
+                    if (focus.HasValue && focus.Value.Equals(loc))
+                    {
+                        parent.value = true;
+                        button.schedule.Execute(() =>
+                        {
+                            button.Focus();
+                            button.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(button);
+                        });
+                    }
+                }
+            }
 
             var triggers = serialized.FindProperty("triggerBindings");
             for (int t = 0; t < triggers.arraySize; t++)
@@ -74,6 +111,7 @@ namespace DA2.AdventureFramework.Editor
                         var condition = At(conditions, c);
                         var conditionPanel = new Foldout { text = $"Condition {c + 1}" };
                         panel.Add(conditionPanel);
+                        Usages(conditionPanel, ruleId, condition.FindPropertyRelative("conditionId").stringValue, true);
                         var kind = (ConditionKind)condition.FindPropertyRelative("kind").intValue;
                         var choose = new EnumField("Condition", kind);
                         conditionPanel.Add(choose);
@@ -135,6 +173,7 @@ namespace DA2.AdventureFramework.Editor
 
                         var args = action.FindPropertyRelative("args");
                         string actionId = action.FindPropertyRelative("actionId").stringValue;
+                        Usages(actionPanel, ruleId, actionId, false);
                         switch (kind)
                         {
                             case ActionKind.StartDialogue:

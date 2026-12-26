@@ -136,6 +136,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void RebuildWorkspace()
         {
+            ResetUsages();
             ResetSearch();
             objectCatalog.Clear();
             objectGroups.Clear();
@@ -159,6 +160,7 @@ namespace DA2.AdventureFramework.Editor
             EditorApplication.projectChanged += OnProjectChanged;
             EditorSceneManager.sceneOpened += OnSceneOpened;
             EditorSceneManager.sceneClosed += OnSceneClosed;
+            EditorSceneManager.sceneDirtied += OnSceneClosed;
             EditorSceneManager.sceneSaved += OnSceneClosed;
             if (workspace)
                 QueueSceneRefresh();
@@ -166,12 +168,14 @@ namespace DA2.AdventureFramework.Editor
 
         private void OnProjectChanged()
         {
+            Usages.Invalidate();
             viewport?.ClearThumbnails();
             QueueObjectRefresh();
         }
 
         private void OnDisable()
         {
+            ResetUsages();
             ResetSearch();
             viewport?.LoseFocus();
             viewport?.ClearThumbnails();
@@ -198,6 +202,7 @@ namespace DA2.AdventureFramework.Editor
             sceneRefreshPending = false;
             EditorSceneManager.sceneOpened -= OnSceneOpened;
             EditorSceneManager.sceneClosed -= OnSceneClosed;
+            EditorSceneManager.sceneDirtied -= OnSceneClosed;
             EditorSceneManager.sceneSaved -= OnSceneClosed;
         }
 
@@ -333,6 +338,8 @@ namespace DA2.AdventureFramework.Editor
             toolbar.Add(snap);
             hiddenMenu = new ToolbarMenu { text = "Hidden" };
             toolbar.Add(hiddenMenu);
+            toolbar.Add(new ToolbarButton(() => ShowUsages(new ReferenceKey(default, usageKind, usageId, usageOwner)))
+                { text = "Find Usages", name = "find-usages" });
             toolbar.Add(new ToolbarButton(ShowEdges) { text = "Edges" });
             search = new ToolbarSearchField { name = "canvas-search" };
             search.SetValueWithoutNotify(previousQuery);
@@ -592,7 +599,7 @@ namespace DA2.AdventureFramework.Editor
                     case ObjectChangeKind.ChangeAssetObjectProperties:
                         changes.GetChangeAssetObjectPropertiesEvent(i, out var assetChange);
                         var asset = EditorUtility.EntityIdToObject(assetChange.instanceId);
-                        if (asset is GameConfig or ContentConfig or ObjectRuleSet or AudioLibrary or StateDefinitionsAsset or DialogueDefinition)
+                        if (asset is GameConfig or ContentConfig or ObjectRuleSet or AudioLibrary or StateDefinitionsAsset or DialogueDefinition or ContentMigration)
                         {
                             MarkOutdated();
                             QueueObjectRefresh();
@@ -826,6 +833,7 @@ namespace DA2.AdventureFramework.Editor
 
         private void LeaveResults()
         {
+            showUsages = false;
             showingReport = false;
             locating = null;
             scan?.Stop();
@@ -952,7 +960,10 @@ namespace DA2.AdventureFramework.Editor
                 var remove = new Button(() => Run(() =>
                 {
                     if (edge.Kind == CanvasEdgeKind.Gameplay)
-                        GameplayLinks.Remove(gameplayLinks.First(link => link.Edge.EdgeId == edge.EdgeId).Port);
+                    {
+                        ConfirmLink(gameplayLinks.First(link => link.Edge.EdgeId == edge.EdgeId).Port);
+                        return;
+                    }
                     else
                         workspace.RemovePresentationEdge(edge);
                     selectedEdgeId = null;
@@ -1120,7 +1131,7 @@ namespace DA2.AdventureFramework.Editor
                 if (node.Rules)
                 {
                     if (string.Equals(node.Rules.OwnerObjectId, node.LayoutId, StringComparison.OrdinalIgnoreCase))
-                        RuleInspector.Draw(inspector, node.Rules, RefreshObjects, DrawRulePort, workspace.Game?.ContentConfig);
+                        RuleInspector.Draw(inspector, node.Rules, RefreshObjects, DrawRulePort, workspace.Game?.ContentConfig, find: ShowRuleUsages);
                     else
                         inspector.Add(new HelpBox("This ruleset belongs to a different Adventure Object.", HelpBoxMessageType.Error));
                 }
@@ -1191,15 +1202,44 @@ namespace DA2.AdventureFramework.Editor
                 activeRulePort = port;
                 message.text = "Right-click a destination and choose Gameplay Link / Connect Here.";
             }) { text = "Choose on Canvas" });
-            if (!string.IsNullOrEmpty(value))
-                row.Add(new Button(() =>
-                {
-                    GameplayLinks.Remove(port);
-                    RefreshObjects();
-                }) { text = "Clear Link" });
+            if (!string.IsNullOrEmpty(value) || port.Destination == CanvasNodeKind.Scene)
+                row.Add(new Button(() => ConfirmLink(port)) { text = "Clear Link" });
             if (portDiagnostic != null && portDiagnostic.SubjectId == port.MemberId)
                 row.Add(new HelpBox(portDiagnostic.Message, HelpBoxMessageType.Error));
             return row;
+        }
+
+        private void ConfirmLink(GameplayPort port)
+        {
+            if (!port.Set) return;
+            var rules = port.Set.TriggerBindings.SelectMany(t => t.Rules).Where(r => r.RuleId == port.RuleId).ToArray();
+            if (rules.Length != 1) { message.text = "Missing or ambiguous rule. Refresh."; return; }
+            var rule = rules[0];
+            inspector.Clear();
+            Note($"Edit {port.Destination} link · {port.Set.name} · {port.Set.OwnerObjectId}");
+            Note($"Rule {port.RuleId} · {(port.IsCondition ? "Condition" : "Action")} {port.MemberId} → {port.Original}");
+            if (port.IsCondition && rule.Conditions.Count == 1)
+                Note("Deleting the last condition makes this rule unconditional.");
+            if (!port.IsCondition && rule.Actions.Count == 1)
+                Note("Deleting the last action leaves an empty rule. Enabled rules require an action.");
+            var cancel = new Button(DrawInspector) { text = "Cancel", name = "link-cancel" };
+            inspector.Add(cancel);
+            cancel.Focus();
+            var target = new TextField(port.Destination + " ID") { name = "link-target" };
+            inspector.Add(target);
+            void Apply(LinkDecision decision)
+            {
+                var result = GameplayLinks.Change(port, decision, workspace.Game, target.value);
+                if (result.Status != CommandStatus.Success) { message.text = result.Diagnostic?.Message; return; }
+                selectedEdgeId = null;
+                Usages.Invalidate();
+                RefreshObjects();
+            }
+            inspector.Add(new Button(() => Apply(LinkDecision.Replace)) { text = "Replace target" });
+            if (port.Destination == CanvasNodeKind.Object)
+                inspector.Add(new Button(() => Apply(LinkDecision.ThisObject)) { text = "Use This Object" });
+            inspector.Add(new Button(() => Apply(LinkDecision.DeleteMember))
+                { text = port.IsCondition ? "Delete condition" : "Delete action", name = "link-delete" });
         }
 
         private void ConnectRulePort(GameplayPort port, ICanvasNode node)
@@ -1259,6 +1299,7 @@ namespace DA2.AdventureFramework.Editor
             inspector.Clear();
             sceneNameField = null;
             nodePositionField = null;
+            if (showUsages) { DrawUsages(); return; }
             if (!workspace)
             {
                 inspector.Add(new Button(GameSetupWindow.Open) { text = "Game Setup" });
@@ -1300,6 +1341,8 @@ namespace DA2.AdventureFramework.Editor
                         inspector.Add(new Button(() => OpenIndicator(objectNode.ViewKey, indicator))
                             { text = $"{indicator} · {summary.Indicator(indicator)}" });
                 }
+                inspector.Add(new Button(() => ShowUsages(new ReferenceKey(default, ReferenceKind.Object,
+                    objectNode.LayoutId))) { text = "Find Usages", name = "find-object-usages" });
                 DrawObjectInspector(objectNode);
                 return;
             }
@@ -1311,6 +1354,9 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
 
+            inspector.Add(new Button(() => ShowUsages(new ReferenceKey(default, ReferenceKind.Scene,
+                workspace.Game?.Scenes.FirstOrDefault(r => r.UnityGuid == node.SceneGuid)?.SceneId.ToString())))
+                { text = "Find Usages" });
             var heading = new Label(node.Title);
             heading.AddToClassList("adventure-inspector-title");
             inspector.Add(heading);
@@ -1698,22 +1744,24 @@ namespace DA2.AdventureFramework.Editor
             if (!undoSavePending || !workspace || EditorApplication.isPlayingOrWillChangePlaymode)
                 return;
 
-            AssetDatabase.SaveAssetIfDirty(workspace);
+            ReferenceChangeCommand.SaveUnrelated(workspace);
             if (workspace.Game)
-                AssetDatabase.SaveAssetIfDirty(workspace.Game);
+                ReferenceChangeCommand.SaveUnrelated(workspace.Game);
             foreach (var set in objectCatalog.KnownNodes.Select(node => node.Rules).Where(set => set).Distinct())
-                AssetDatabase.SaveAssetIfDirty(set);
+                ReferenceChangeCommand.SaveUnrelated(set);
             undoSavePending = false;
         }
 
         private void OnUndoRedo()
         {
+            Usages.Invalidate();
             undoSavePending = true;
             QueueSceneRefresh();
         }
 
         private void OnPlayModeStateChanged(PlayModeStateChange state)
         {
+            ResetUsages();
             ResetSearch();
             QueueSceneRefresh();
         }

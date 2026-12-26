@@ -72,6 +72,26 @@ namespace DA2.AdventureFramework.Editor
                 AssetDatabase.SaveAssetIfDirty(set);
         }
 
+        internal static bool DeleteMember(SerializedProperty triggers, GameplayPort port)
+        {
+            if (port.Find(triggers) == null) return false;
+            foreach (SerializedProperty trigger in triggers)
+            foreach (SerializedProperty rule in trigger.FindPropertyRelative("rules"))
+            {
+                if (rule.FindPropertyRelative("ruleId").stringValue != port.RuleId) continue;
+                var members = rule.FindPropertyRelative(port.IsCondition ? "conditions" : "actions");
+                for (int i = 0; i < members.arraySize; i++)
+                {
+                    var member = members.GetArrayElementAtIndex(i);
+                    if (member.FindPropertyRelative(port.IsCondition ? "conditionId" : "actionId").stringValue != port.MemberId)
+                        continue;
+                    members.DeleteArrayElementAtIndex(i);
+                    return true;
+                }
+            }
+            return false;
+        }
+
         public static void AddRule(SerializedProperty rules)
         {
             var rule = Append(rules);
@@ -100,7 +120,7 @@ namespace DA2.AdventureFramework.Editor
                     if (covered)
                         yield return $"{trigger.Trigger}: a previous unconditional rule prevents {rule.RuleId[..Math.Min(rule.RuleId.Length, 8)]} from running.";
                     if (rule.Actions.Count == 0)
-                        yield return $"{trigger.Trigger}: an enabled rule requires an action.";
+                        yield return $"{trigger.Trigger}: enabled rule {rule.RuleId} requires an action.";
                     for (int i = 0; i < rule.Actions.Count - 1; i++)
                         if (rule.Actions[i].Kind is ActionKind.LoadScene or ActionKind.StartDialogue)
                             yield return $"{trigger.Trigger}: {rule.Actions[i].Kind} must be last.";

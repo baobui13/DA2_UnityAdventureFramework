@@ -473,6 +473,307 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             yield return null;
         }
 
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator FindUsagesOpensLastRowWithoutRescanning()
+        {
+            RequireGraphics();
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var set = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BrassKey.asset");
+            RuleAuthoring.Edit(set, "Add usages", triggers =>
+            {
+                var actions = triggers.GetArrayElementAtIndex(0).FindPropertyRelative("rules")
+                    .GetArrayElementAtIndex(0).FindPropertyRelative("actions");
+                actions.arraySize = 26;
+                for (int i = 0; i < actions.arraySize; i++)
+                {
+                    var action = actions.GetArrayElementAtIndex(i);
+                    action.FindPropertyRelative("kind").intValue = (int)ActionKind.GiveItem;
+                    action.FindPropertyRelative("actionId").stringValue = "give-" + i;
+                    action.FindPropertyRelative("args").FindPropertyRelative("operand").stringValue = "missing-id";
+                }
+            });
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.ShowUtility();
+            var root = window.rootVisualElement;
+            try
+            {
+                for (int i = 0; i < 6; i++) yield return null;
+                Submit(root.Q<Button>("find-usages"));
+                for (int i = 0; i < 12 && window.Usages.Running; i++) yield return null;
+                Assert.IsTrue(window.Usages.Complete, window.Usages.Status);
+                int count = window.Usages.Inspections;
+                root.Q<EnumField>("usage-kind").value = ReferenceKind.Item;
+                var field = root.Q<TextField>("usage-id");
+                Assert.IsTrue(root.Query<Label>().ToList().Any(l => l.text?.Contains("Enter an ID") == true));
+                field.value = "unused";
+                Assert.IsTrue(root.Query<Label>().ToList().Any(l => l.text == "No results"));
+                field.value = "";
+                foreach (char c in "missing-id") field.value += c;
+                var view = root.Q<CanvasViewport>();
+                var point = view.worldBound.center;
+                Send(view, EventType.MouseDown, point, button: 2);
+                Send(view, EventType.MouseDrag, point + Vector2.right * 30, button: 2);
+                Send(view, EventType.MouseUp, point + Vector2.right * 30, button: 2);
+                view.ZoomAt(view.WorldToLocal(point), 1.1f);
+                yield return null;
+                var rows = root.Query<Button>("usage-row").ToList();
+                Assert.AreEqual(25, rows.Count);
+                Submit(root.Q<Button>("usage-next"));
+                rows = root.Query<Button>("usage-row").ToList();
+                Assert.AreEqual(1, rows.Count);
+                Assert.AreEqual(count, window.Usages.Inspections);
+                Submit(rows.Last());
+                yield return null;
+                Assert.IsTrue(root.Query<Foldout>().ToList().Any(f => f.userData is ValueTuple<string, string> member &&
+                    member.Item2 == "give-25" && f.value));
+                var find = root.Query<Button>().ToList().First(b => b.text == "Find Usages · Item");
+                // A bound edit and a click can happen before the next Canvas refresh.
+                using (var data = new SerializedObject(set))
+                {
+                    var actions = data.FindProperty("triggerBindings").GetArrayElementAtIndex(0)
+                        .FindPropertyRelative("rules").GetArrayElementAtIndex(0).FindPropertyRelative("actions");
+                    actions.GetArrayElementAtIndex(0).FindPropertyRelative("args.operand").stringValue = "changed-id";
+                    actions.MoveArrayElement(0, 1);
+                    data.ApplyModifiedPropertiesWithoutUndo();
+                }
+                Submit(find);
+                Assert.AreEqual("changed-id", root.Q<TextField>("usage-id").value);
+            }
+            finally
+            {
+                window.Close();
+                var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(folder + "/Kitchen.unity");
+                if (scene.isLoaded) UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator LinkDecisionsFromInspectorAndEdges()
+        {
+            RequireGraphics();
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(folder + "/Garden.unity",
+                UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            try
+            {
+                workspace.SetCollapsed(workspace.Find(game.Scenes[1].UnityGuid), false);
+                var gate = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<ObjectBinding>(true))
+                    .Single(b => b.name == "ReturnGate");
+                var set = gate.RuleSet;
+                var rule = set.TriggerBindings[0].Rules[0];
+                var port = new GameplayPort(set, rule.RuleId, rule.Actions[0].ActionId, CanvasNodeKind.Scene);
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                var root = window.rootVisualElement;
+                Button Named(string label) => root.Query<Button>().ToList().First(b => b.text == label);
+                for (int i = 0; i < 6; i++) yield return null;
+                Selection.activeGameObject = gate.gameObject;
+                yield return null;
+                Submit(root.Q<Button>("find-object-usages"));
+                Assert.AreEqual(gate.TargetId, root.Q<TextField>("usage-id").value);
+                Submit(Named("Cancel scan"));
+                Assert.IsFalse(window.Usages.Complete);
+                Submit(Named("Back to Inspector"));
+                Submit(Named("Clear Link"));
+                Assert.NotNull(root.Q<Button>("link-cancel"));
+                Assert.IsTrue(root.Query<Label>().ToList().Any(l => l.text?.Contains("empty rule") == true));
+                Submit(root.Q<Button>("link-cancel"));
+                Assert.AreEqual(1, set.TriggerBindings[0].Rules[0].Actions.Count);
+                Submit(Named("Edges"));
+                Submit(root.Q<Button>("edge-" + port.EdgeId));
+                Submit(Named("Remove Link"));
+                Submit(root.Q<Button>("link-delete"));
+                Assert.IsEmpty(set.TriggerBindings[0].Rules[0].Actions);
+                Assert.IsTrue(RuleAuthoring.Warnings(set).Any(w => w.Contains(rule.RuleId)));
+                Undo.PerformUndo();
+                Assert.AreEqual(port.MemberId, set.TriggerBindings[0].Rules[0].Actions.Single().ActionId);
+                AssetDatabase.SaveAssetIfDirty(set);
+                AssetDatabase.ImportAsset(AssetDatabase.GetAssetPath(set), ImportAssetOptions.ForceUpdate);
+                Assert.AreEqual(port.Original, set.TriggerBindings[0].Rules[0].Actions.Single().Args.Scene.ToString());
+            }
+            finally
+            {
+                window.Close();
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator RenameFromTwoWindowsLeavesSourcesUnsaved()
+        {
+            RequireGraphics();
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var other = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            try
+            {
+                foreach (var canvas in new[] { other, window })
+                {
+                    canvas.Bind(workspace, SceneCatalog.Reader);
+                    canvas.ShowUtility();
+                }
+                for (int i = 0; i < 8; i++) yield return null;
+                var root = window.rootVisualElement;
+                var set = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BrassKey.asset");
+                var state = game.ContentConfig.StateDefinitions;
+                var original = System.IO.File.ReadAllBytes(AssetDatabase.GetAssetPath(set));
+                var originalState = System.IO.File.ReadAllBytes(AssetDatabase.GetAssetPath(state));
+                void AssertUnsaved()
+                {
+                    CollectionAssert.AreEqual(original, System.IO.File.ReadAllBytes(AssetDatabase.GetAssetPath(set)));
+                    CollectionAssert.AreEqual(originalState, System.IO.File.ReadAllBytes(AssetDatabase.GetAssetPath(state)));
+                }
+                using (var data = new SerializedObject(set))
+                {
+                    data.FindProperty("triggerBindings").GetArrayElementAtIndex(0)
+                        .FindPropertyRelative("fallback").stringValue = "unsaved";
+                    data.ApplyModifiedProperties();
+                }
+                Undo.IncrementCurrentGroup();
+                for (int i = 0; i < 4; i++) yield return null;
+                Submit(root.Q<Button>("find-usages"));
+                for (int i = 0; i < 20 && window.Usages.Running; i++) yield return null;
+                Assert.IsTrue(window.Usages.Complete, window.Usages.Status);
+                root.Q<EnumField>("usage-kind").value = ReferenceKind.Item;
+                root.Q<TextField>("usage-id").value = "brassKey";
+                root.Q<Foldout>("usage-tools").value = true;
+                root.Q<TextField>("usage-new").value = "item005";
+                root.Q<Toggle>("unpublished").value = true;
+                Submit(root.Q<Button>("usage-rename"));
+                AssertUnsaved();
+                Submit(root.Q<Button>("usage-apply"));
+                for (int i = 0; i < 4; i++) yield return null;
+                string Item() => set.TriggerBindings[0].Rules[0].Actions[0].Args.Operand;
+                Assert.AreEqual("item005", Item());
+                AssertUnsaved();
+                Undo.PerformUndo();
+                for (int i = 0; i < 4; i++) yield return null;
+                Assert.AreEqual("brassKey", Item());
+                AssertUnsaved();
+                Undo.PerformRedo();
+                for (int i = 0; i < 4; i++) yield return null;
+                Assert.AreEqual("item005", Item());
+                other.Close();
+                AssertUnsaved();
+                Assert.AreEqual("unsaved", set.TriggerBindings[0].Fallback);
+                Undo.PerformUndo();
+                Undo.PerformUndo();
+                Assert.AreNotEqual("unsaved", set.TriggerBindings[0].Fallback);
+            }
+            finally
+            {
+                if (other) other.Close();
+            }
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator UsagesWithoutAGameExplainsHowToStart()
+        {
+            RequireGraphics();
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.ShowUtility();
+            yield return null;
+            Submit(window.rootVisualElement.Q<Button>("find-usages"));
+            Assert.IsTrue(window.rootVisualElement.Query<Label>().ToList().Any(l =>
+                l.text?.Contains("Choose a game") == true));
+            Assert.IsFalse(window.Usages.Complete);
+            Assert.AreEqual(0, window.Usages.Inspections);
+        }
+
+        [UnityTest, Explicit("Reload the graphics Editor domain in isolation")]
+        public IEnumerator ReloadDropsUsageSnapshot()
+        {
+            RequireGraphics();
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            workspace.Save();
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.ShowUtility();
+            for (int i = 0; i < 6; i++) yield return null;
+            Submit(window.rootVisualElement.Q<Button>("find-usages"));
+            for (int i = 0; i < 20 && window.Usages.Running; i++) yield return null;
+            Assert.IsTrue(window.Usages.Complete, window.Usages.Status);
+            const string key = "DA2.Tests.UsageReload";
+            SessionState.SetString(key, folder);
+            window.name = folder;
+            EditorUtility.RequestScriptReload();
+            yield return new WaitForDomainReload();
+            // The runner reconstructs the fixture after domain reload. Resolve only our temporary assets.
+            string originalFolder = SessionState.GetString(key, "");
+            if (folder != originalFolder && workspace && AssetDatabase.GetAssetPath(workspace) == folder + "/Workspace.asset")
+                AssetDatabase.DeleteAsset(folder);
+            folder = originalFolder;
+            SessionState.EraseString(key);
+            Assert.That(folder, Does.StartWith("Assets/DA2CanvasAcceptance_"));
+            workspace = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(folder + "/Workspace.asset");
+            window = Resources.FindObjectsOfTypeAll<AdventureCanvasWindow>().Single(w => w.name == folder);
+            Assert.IsTrue(window);
+            Assert.IsFalse(window.Usages.Complete);
+            Assert.IsEmpty(window.Usages.Rows);
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator RepairBrokenTargetAndConfirmLastCondition()
+        {
+            RequireGraphics();
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(folder + "/Garden.unity",
+                UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            try
+            {
+                workspace.SetCollapsed(workspace.Find(game.Scenes[1].UnityGuid), false);
+                var gate = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<ObjectBinding>(true))
+                    .Single(b => b.name == "ReturnGate");
+                var set = gate.RuleSet;
+                var condition = new RuleCondition(ConditionKind.ObjectStateEquals, "broken",
+                    objectState: new ObjectStateKey("Available"));
+                RuleAuthoring.Edit(set, "Add condition", triggers =>
+                {
+                    var rules = triggers.GetArrayElementAtIndex(0).FindPropertyRelative("rules");
+                    RuleAuthoring.Append(rules.GetArrayElementAtIndex(0).FindPropertyRelative("conditions")).boxedValue = condition;
+                });
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                var root = window.rootVisualElement;
+                Button Named(string label) => root.Query<Button>().ToList().Single(b => b.text == label);
+                for (int i = 0; i < 6; i++) yield return null;
+                Selection.activeGameObject = gate.gameObject;
+                yield return null;
+                void Clear() => Submit(root.Q("rule-port-" + condition.ConditionId).Query<Button>().ToList()
+                    .Single(b => b.text == "Clear Link"));
+                Clear();
+                Assert.IsTrue(root.Query<Label>().ToList().Any(l => l.text?.Contains("unconditional") == true));
+                root.Q<TextField>("link-target").value = gate.TargetId;
+                Submit(Named("Replace target"));
+                Assert.AreEqual(gate.TargetId, set.TriggerBindings[0].Rules[0].Conditions.Single().Operand);
+                Clear();
+                Submit(root.Q<Button>("link-delete"));
+                Assert.IsEmpty(set.TriggerBindings[0].Rules[0].Conditions);
+                Assert.AreEqual(1, set.TriggerBindings[0].Rules[0].Actions.Count);
+                Undo.PerformUndo();
+                Assert.AreEqual(condition.ConditionId, set.TriggerBindings[0].Rules[0].Conditions.Single().ConditionId);
+            }
+            finally
+            {
+                window.Close();
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
         private static void RequireGraphics()
         {
             if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Null)

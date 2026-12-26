@@ -5,6 +5,8 @@ using UnityEditor;
 
 namespace DA2.AdventureFramework.Editor
 {
+    internal enum LinkDecision { Cancel, Replace, ThisObject, DeleteMember }
+
     internal readonly struct GameplayPort
     {
         public ObjectRuleSet Set { get; }
@@ -12,6 +14,10 @@ namespace DA2.AdventureFramework.Editor
         public string MemberId { get; }
         public CanvasNodeKind Destination { get; }
         public bool IsCondition { get; }
+        internal readonly int ExpectedKind;
+        internal readonly string Original;
+        readonly string memberSnapshot, owner, setId;
+        readonly InteractionTrigger trigger;
         public string EdgeId => $"{Set.RuleSetId}:{RuleId}:{(IsCondition ? "condition" : "action")}:{MemberId}";
 
         public GameplayPort(ObjectRuleSet set, string ruleId, string memberId, CanvasNodeKind destination, bool condition = false)
@@ -21,10 +27,41 @@ namespace DA2.AdventureFramework.Editor
             MemberId = memberId;
             Destination = destination;
             IsCondition = condition;
+            ExpectedKind = -1;
+            Original = null;
+            owner = set ? set.OwnerObjectId : null;
+            setId = set ? set.RuleSetId : null;
+            memberSnapshot = null;
+            trigger = default;
+            if (!set) return;
+            var matches = set.TriggerBindings.SelectMany(t => t.Rules).Where(r => r.RuleId == ruleId).ToArray();
+            if (matches.Length != 1) return;
+            var rule = matches[0];
+            trigger = set.TriggerBindings.Single(t => t.Rules.Contains(rule)).Trigger;
+            if (condition)
+            {
+                var items = rule.Conditions.Where(c => c.ConditionId == memberId).ToArray();
+                if (items.Length != 1) return;
+                memberSnapshot = UnityEngine.JsonUtility.ToJson(items[0]);
+                ExpectedKind = (int)items[0].Kind;
+                Original = items[0].Operand;
+            }
+            else
+            {
+                var items = rule.Actions.Where(a => a.ActionId == memberId).ToArray();
+                if (items.Length != 1) return;
+                memberSnapshot = UnityEngine.JsonUtility.ToJson(items[0]);
+                ExpectedKind = (int)items[0].Kind;
+                Original = destination == CanvasNodeKind.Scene ? items[0].Args.Scene.ToString() : items[0].Args.Operand;
+            }
         }
 
         public SerializedProperty Find(SerializedProperty triggers)
         {
+            if (!Set || ExpectedKind < 0) return null;
+            var current = new GameplayPort(Set, RuleId, MemberId, Destination, IsCondition);
+            if (ExpectedKind != current.ExpectedKind || Original != current.Original || current.trigger != trigger ||
+                owner != current.owner || setId != current.setId || memberSnapshot != current.memberSnapshot) return null;
             foreach (SerializedProperty trigger in triggers)
                 foreach (SerializedProperty rule in trigger.FindPropertyRelative("rules"))
                 {
@@ -71,26 +108,73 @@ namespace DA2.AdventureFramework.Editor
             else
                 return Reject("The destination must be a registered Adventure Object.", port.MemberId);
 
-            return Write(port, id);
+            return Change(port, LinkDecision.Replace, game, id);
         }
 
-        public static CommandResult<string> Remove(GameplayPort port) => Write(port, string.Empty);
-
-        private static CommandResult<string> Write(GameplayPort port, string value)
+        internal static CommandResult<string> Change(GameplayPort port, LinkDecision decision, GameConfig game,
+            string replacement = null)
         {
-            if (!port.Set || EditorApplication.isPlayingOrWillChangePlaymode)
+            if (decision == LinkDecision.Cancel) return new(CommandStatus.Cancelled);
+            if (!port.Set || EditorApplication.isPlayingOrWillChangePlaymode || EditorApplication.isCompiling ||
+                !AssetDatabase.IsOpenForEdit(port.Set) || !game)
                 return Reject("The source is no longer editable.", port.MemberId);
-            bool found = false;
-            RuleAuthoring.Edit(port.Set, string.IsNullOrEmpty(value) ? "Remove Gameplay Link" : "Connect Gameplay Link", triggers =>
+            using var data = new SerializedObject(port.Set);
+            var triggers = data.FindProperty("triggerBindings");
+            var field = port.Find(triggers);
+            if (field == null) return Reject("The rule or member changed. Refresh.", port.MemberId);
+            if (decision == LinkDecision.ThisObject && string.IsNullOrEmpty(port.Original))
+                return Reject("This member already targets its owner.", port.MemberId);
+            if (decision == LinkDecision.DeleteMember)
             {
-                var field = port.Find(triggers);
-                if (field == null)
-                    return;
-                found = true;
-                field.stringValue = value;
-            });
-            return found ? new CommandResult<string>(CommandStatus.Success, port.EdgeId)
-                : Reject("The source rule, port or port type has changed.", port.MemberId);
+                if (!RuleAuthoring.DeleteMember(triggers, port))
+                    return Reject("Member not found.", port.MemberId);
+            }
+            else
+            {
+                if (decision != LinkDecision.ThisObject && decision != LinkDecision.Replace)
+                    return Reject("Select a link operation.", port.MemberId);
+                if (port.Destination == CanvasNodeKind.Scene)
+                {
+                    if (decision != LinkDecision.Replace || !SceneId.TryParse(replacement, out var scene) ||
+                        game.Scenes.Count(r => r?.SceneId == scene) != 1)
+                        return Reject("Choose one registered scene.", port.MemberId);
+                    replacement = scene.ToString();
+                }
+                else
+                {
+                    string target = decision == LinkDecision.ThisObject ? port.Set.OwnerObjectId : replacement;
+                    if (!Supports(port, game, target))
+                        return Reject("The object is unavailable or lacks the required state or animation cue.", port.MemberId);
+                    if (decision == LinkDecision.ThisObject) replacement = string.Empty;
+                }
+                field.stringValue = replacement;
+            }
+            Undo.IncrementCurrentGroup();
+            Undo.SetCurrentGroupName("Edit Gameplay Link");
+            data.ApplyModifiedProperties();
+            ReferenceChangeCommand.Protect(port.Set);
+            Undo.IncrementCurrentGroup();
+            return new(CommandStatus.Success, port.EdgeId);
+        }
+
+        static bool Supports(GameplayPort port, GameConfig game, string target)
+        {
+            if (!ObjectAuthoring.IsValidId(target)) return false;
+            var objects = ObjectAuthoring.ListLoadedIdentities(game).Where(i =>
+                string.Equals(i.InstanceId, target, StringComparison.OrdinalIgnoreCase)).ToArray();
+            if (objects.Length != 1) return false;
+            var item = objects[0];
+            var rule = port.Set.TriggerBindings.SelectMany(t => t.Rules).Single(r => r.RuleId == port.RuleId);
+            var action = port.IsCondition ? null : rule.Actions.Single(a => a.ActionId == port.MemberId);
+            if (action?.Kind == ActionKind.PlayAnimation)
+                return item.TryGetComponent<AnimationBinding>(out var animation) &&
+                    animation.CueMap.Count(c => c.Key == action.Args.Text) == 1 &&
+                    ObjectAuthoring.ListLoadedIdentities(game).Any(i => i.gameObject.scene == item.gameObject.scene &&
+                        string.Equals(i.InstanceId, port.Set.OwnerObjectId, StringComparison.OrdinalIgnoreCase));
+            var state = port.IsCondition ? rule.Conditions.Single(c => c.ConditionId == port.MemberId).ObjectState
+                : action.Args.ObjectState;
+            try { return ObjectStateDefinition.FromBinding(item, item.GetComponent<ObjectStateBinding>()).Allows(state); }
+            catch (ArgumentException) { return false; }
         }
 
         private static CommandResult<string> Reject(string message, string port) =>

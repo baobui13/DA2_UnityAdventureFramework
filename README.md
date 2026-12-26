@@ -72,6 +72,14 @@ Open **View** to manage bookmarks, enable the minimap, or turn on thumbnails. Us
 ## Author interaction rules
 
 1. Select a registered Object in the Canvas and choose **Create Object Rules…**. Add rules under **Click** or **UseItem**, then configure conditions and actions in evaluation order.
-2. To set a scene or object reference, drag the action's port to a registered destination. You can also choose **Choose on Canvas** and use **Gameplay Link → Connect Here** from the destination's context menu. Removing a gameplay edge clears the reference in the owning rule.
+2. To set a scene or object reference, drag the action's port to a registered destination. You can also choose **Choose on Canvas** and use **Gameplay Link → Connect Here** from the destination's context menu. Use **Clear Link** or **Edges → Remove Link** to replace the destination, explicitly target **This Object** where compatible, or delete just that action or condition. Deleting the last condition makes a rule unconditional. An enabled rule needs at least one action.
 3. Save the authoring assets and select the Game Config in **Window > Adventure Framework > Validate Game**. Click **Generate Game Catalog** to bind the runtime data to Bootstrap, then click **Preview** to play the entry scene.
 4. To build a Linux player, put Bootstrap first and enable every registered scene in the effective Scene List. Click **Build Adventure Player** in **Validate Game**. [Sample build instructions](Documentation~/KitchenGarden.md)
+
+## Find and change references
+
+1. Open **Find Usages** on the Canvas, a node, or a rule field. Choose a type and enter an ID, including a broken ID. Animation cues also need the target object ID.
+2. Select **Refresh / Retry** if the scan is incomplete or stale. The scan reads registered scenes and linked content, including inactive objects and disabled rules. Select a result to open its source. Counts separate direct fields from implicit uses and shared contexts.
+3. Expand **Rename ID / Retarget Selected**. Rename requires all direct references and updates the definition and its mirrors. To redirect only selected fields, enter an existing ID and choose **Preview Retarget Selected**. Shared fields affect every listed context. Animation cues support lookup only.
+4. For a released save key, enter the source version and prepare migrations to the current content version first. Include all released dialogue progress IDs. Confirm unpublished content only if no released saves depend on it.
+5. Review the files and any scenes that must open. **Apply** creates one Undo step. Save the listed assets and scenes explicitly, validate the game, and regenerate the Game Catalog.
