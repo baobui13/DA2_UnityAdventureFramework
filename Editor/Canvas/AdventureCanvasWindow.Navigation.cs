@@ -36,6 +36,8 @@ namespace DA2.AdventureFramework.Editor
             internal HashSet<string> Proxies;
             internal bool Whole, Report, Editing;
             internal string Rule;
+            internal FieldLocator? Field;
+            internal (ReferenceKind Kind, string Id, string Owner, int Page)? Usage;
             internal int Page;
             internal CanvasResult Detail;
         }
@@ -43,7 +45,7 @@ namespace DA2.AdventureFramework.Editor
         readonly List<Location> history = new();
         bool editing;
         // Keep only the latest request while a docked window has no usable layout.
-        (CanvasResult Row, string Rule)? pendingNavigation;
+        (CanvasResult Row, string Rule, FieldLocator? Field)? pendingNavigation;
         ToolbarButton backButton, frameButton;
         internal CanvasResult Detail => detail;
         internal CanvasSearch Scan => scan;
@@ -58,7 +60,9 @@ namespace DA2.AdventureFramework.Editor
         {
             Filters = filters, Retained = retainedSelection,
             Pan = viewport.GraphToView(Vector2.zero), Scale = viewport.Scale, Selection = viewport.Selection.ToArray(),
-            Editing = editing, Report = showingReport, Rule = focusedRule, Query = search.value, Whole = whole, Page = page, Scroll = ((ScrollView)inspector).scrollOffset,
+            Editing = editing, Report = showingReport, Rule = focusedRule, Field = focusField,
+            Usage = showUsages ? (usageKind, usageId, usageOwner, usagePage) : null,
+            Query = search.value, Whole = whole, Page = page, Scroll = ((ScrollView)inspector).scrollOffset,
             Scene = selectedGuid, Child = selectedObjectKey, Edge = selectedEdgeId, Proxies = proxyEdgeIds, Detail = detail
         };
 
@@ -85,6 +89,14 @@ namespace DA2.AdventureFramework.Editor
             showingReport = state.Report && Report != null;
             editing = state.Editing;
             focusedRule = state.Rule;
+            focusField = state.Field;
+            showUsages = state.Usage.HasValue;
+            if (state.Usage is { } usage)
+            {
+                (usageKind, usageId, usageOwner, usagePage) = usage;
+                assetFocus = null;
+                usageResult = null;
+            }
             whole = state.Whole;
             scopeMenu.text = whole ? "Whole Workspace" : "Current Canvas";
             search.SetValueWithoutNotify(state.Query);
@@ -120,6 +132,7 @@ namespace DA2.AdventureFramework.Editor
             detail = null;
             editing = false;
             focusedRule = null;
+            focusField = null;
             if (temporary == null) return;
             selectedObjectKey = null;
             selectedGuid = null;
@@ -182,13 +195,13 @@ namespace DA2.AdventureFramework.Editor
             return result;
         }
 
-        internal void Navigate(CanvasResult row, string rule = null)
+        internal void Navigate(CanvasResult row, string rule = null, FieldLocator? field = null)
         {
             if (viewport.IsGesturing) return;
             pendingNavigation = null;
             if (!viewport.Ready)
             {
-                pendingNavigation = (row, rule);
+                pendingNavigation = (row, rule, field);
                 return;
             }
             CanvasResult target;
@@ -196,7 +209,9 @@ namespace DA2.AdventureFramework.Editor
             catch (Exception ex) { message.text = ex.Message; return; }
             if (target == null) { message.text = "Missing, stale or conflicting target. Refresh and search again."; return; }
             var state = Capture();
-            editing = false;
+            showUsages = false;
+            editing = field.HasValue && !target.IsScene;
+            focusField = field;
             focusedRule = rule;
             detail = target;
             selectedGuid = target.Guid;

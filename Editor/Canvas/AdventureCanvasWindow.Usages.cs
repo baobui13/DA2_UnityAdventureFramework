@@ -1,6 +1,7 @@
 using System;
 using System.Linq;
 using UnityEditor;
+using UnityEditor.UIElements;
 using UnityEngine.SceneManagement;
 using UnityEngine.UIElements;
 
@@ -15,12 +16,14 @@ namespace DA2.AdventureFramework.Editor
         ReferenceKind usageKind;
         string usageId = "", usageOwner = "";
         FieldLocator? focusField;
+        UsageRow? assetFocus;
 
         void ResetUsages()
         {
             showUsages = false;
             usageResult = null;
             focusField = null;
+            assetFocus = null;
             Usages.Begin(null, null);
         }
 
@@ -35,6 +38,7 @@ namespace DA2.AdventureFramework.Editor
 
         void ShowUsages(ReferenceKey key)
         {
+            assetFocus = null;
             usagePage = 0;
             usageKind = key.Kind;
             usageId = key.Id ?? "";
@@ -49,6 +53,13 @@ namespace DA2.AdventureFramework.Editor
             if (!workspace || !workspace.Game || EditorApplication.isPlayingOrWillChangePlaymode) return;
             usageResult = null;
             Usages.Begin(workspace.Game, ReferenceFields.Source(workspace));
+            RenderNodes();
+        }
+
+        void CancelUsageScan()
+        {
+            Usages.Cancel();
+            RenderNodes();
         }
 
         void TickUsages()
@@ -59,7 +70,9 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
             Usages.Tick(Usages.Generation);
+            if (!Usages.Running && !viewport.IsGesturing) RenderNodes();
             if (showUsages) RenderUsages();
+            else if (inspector.Q("edge-filter") != null) DrawInspector();
         }
 
         void DrawUsages()
@@ -88,7 +101,7 @@ namespace DA2.AdventureFramework.Editor
             id.RegisterValueChangedCallback(e => { usagePage = 0; usageId = e.newValue; RenderUsages(); });
             owner.RegisterValueChangedCallback(e => { usageOwner = e.newValue; RenderUsages(); });
             inspector.Add(new Button(() => { ScanUsages(); RenderUsages(); }) { text = "Refresh / Retry", name = "usage-retry" });
-            inspector.Add(new Button(() => { Usages.Cancel(); RenderUsages(); }) { text = "Cancel scan" });
+            inspector.Add(new Button(() => { CancelUsageScan(); RenderUsages(); }) { text = "Cancel scan" });
             inspector.Add(new VisualElement { name = "usage-results" });
             RenderUsages();
         }
@@ -98,6 +111,17 @@ namespace DA2.AdventureFramework.Editor
             var list = inspector?.Q("usage-results");
             if (list == null || !workspace || !workspace.Game) return;
             list.Clear();
+            inspector.Q("asset-reference")?.RemoveFromHierarchy();
+            if (assetFocus is UsageRow active && active.Key.Kind == usageKind && active.Key.Id == usageId)
+            {
+                try { DrawAssetReference(active); }
+                catch (InvalidOperationException error)
+                {
+                    assetFocus = null;
+                    message.text = error.Message + " Refresh links.";
+                }
+            }
+            else assetFocus = null;
             if (usageResult != null) list.Add(new Label(usageResult) { style = { whiteSpace = WhiteSpace.Normal } });
             foreach (var source in Usages.Sources.Where(s => s.Scene || s.State != UsageIndex.Freshness.Current))
             {
@@ -218,7 +242,42 @@ namespace DA2.AdventureFramework.Editor
             tools.Add(preview);
         }
 
-        void Reveal(UsageRow row)
+        internal Func<string, CommandResult<string>> OpenLinkScene = guid => SceneAssetCommands.OpenAdditive(guid);
+
+        internal void Reveal(UsageRow row)
+        {
+            try { RevealField(row); }
+            catch (InvalidOperationException error) { message.text = error.Message + " Refresh links."; }
+        }
+
+        void DrawAssetReference(UsageRow row)
+        {
+            var loc = row.Location;
+            if (!GlobalObjectId.TryParse(loc.Source, out var id) ||
+                GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) is not UnityEngine.Object asset || !asset)
+                throw new InvalidOperationException("Asset unavailable.");
+            string path;
+            using (var snapshot = new SerializedObject(asset))
+                path = ReferenceChangeCommand.Resolve(snapshot, row).propertyPath;
+            inspector.Q("asset-reference")?.RemoveFromHierarchy();
+            var field = new TextField($"{loc.NodeId} {loc.ChoiceId} · {loc.Field}")
+            {
+                name = "asset-reference", userData = loc, isReadOnly = true,
+                bindingPath = path, tooltip = path
+            };
+            var data = new SerializedObject(asset);
+            field.RegisterCallback<DetachFromPanelEvent>(evt =>
+            {
+                if (evt.target != field) return;
+                field.Unbind();
+                data.Dispose();
+            });
+            inspector.Insert(0, field);
+            field.Bind(data);
+            RuleInspector.FocusReference(field, loc);
+        }
+
+        void RevealField(UsageRow row)
         {
             var loc = row.Location;
             if (string.IsNullOrEmpty(row.Context.SceneGuid))
@@ -226,6 +285,11 @@ namespace DA2.AdventureFramework.Editor
                 if (GlobalObjectId.TryParse(loc.Source, out var id) &&
                     GlobalObjectId.GlobalObjectIdentifierToObjectSlow(id) is UnityEngine.Object asset && asset)
                 {
+                    if (loc.ChoiceId != null || loc.Field.StartsWith("profiles.", StringComparison.Ordinal))
+                    {
+                        assetFocus = row;
+                        DrawAssetReference(row);
+                    }
                     if (asset is DialogueDefinition dialogue) DialogueDefinitionInspector.OpenNode(dialogue, loc.NodeId);
                     Selection.activeObject = asset;
                     EditorGUIUtility.PingObject(asset);
@@ -235,7 +299,7 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
             var guid = row.Context.SceneGuid;
-            var result = SceneAssetCommands.OpenAdditive(guid);
+            var result = OpenLinkScene(guid);
             if (result.Status != CommandStatus.Success)
             {
                 message.text = result.Diagnostic?.Message ?? result.Status.ToString();
@@ -250,14 +314,20 @@ namespace DA2.AdventureFramework.Editor
             }
             catch (InvalidOperationException error) { message.text = error.Message; return; }
             if (targets.Length != 1) { message.text = "Missing or ambiguous owner. Refresh."; return; }
-            showUsages = false;
-            focusField = loc;
-            Navigate(targets[0], loc.RuleId);
-            if (detail != null && Same(detail.Instance, row.Context.OwnerId))
+            if (loc.Trigger.HasValue)
             {
-                editing = true;
-                DrawInspector();
+                var owner = LiveObject(targets[0])?.GetComponent<AdventureObjectIdentity>();
+                var bindings = ObjectCatalog.Bindings(scene).Where(g => Same(g.Key, row.Context.OwnerId))
+                    .SelectMany(group => group).Take(2).ToArray();
+                var set = owner && bindings.Length == 1 ? bindings[0].RuleSet : null;
+                if (!set || ReferenceFields.Source(set) != loc.Source || set.RuleSetId != loc.SetId ||
+                    !Same(set.OwnerObjectId, row.Context.OwnerId) ||
+                    set.TriggerBindings.SelectMany(t => t.Rules).Count(r => r.RuleId == loc.RuleId) != 1)
+                    throw new InvalidOperationException("Missing or ambiguous rule owner.");
+                using var data = new SerializedObject(set);
+                ReferenceChangeCommand.Resolve(data, row);
             }
+            Navigate(targets[0], loc.RuleId, loc);
         }
     }
 }

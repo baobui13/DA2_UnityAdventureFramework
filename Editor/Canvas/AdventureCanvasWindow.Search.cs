@@ -188,7 +188,7 @@ namespace DA2.AdventureFramework.Editor
             }
             if (Usages.Running) { TickUsages(); return; }
             if (pendingNavigation is { } request && viewport.Ready)
-                Navigate(request.Row, request.Rule);
+                Navigate(request.Row, request.Rule, request.Field);
             if (scan == null) return;
             if (!scan.Running)
             {

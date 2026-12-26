@@ -29,7 +29,7 @@ namespace DA2.AdventureFramework.Editor
         private string selectedEdgeId;
         private HashSet<string> proxyEdgeIds;
         private string linkSourceId;
-        private (GameplayPort Port, CanvasEdge Edge)[] gameplayLinks = Array.Empty<(GameplayPort, CanvasEdge)>();
+        private GameplayLinks.Link[] gameplayLinks = Array.Empty<GameplayLinks.Link>();
         private GameplayPort? activeRulePort;
         private AdventureDiagnostic portDiagnostic;
         private ToolbarMenu hiddenMenu;
@@ -137,10 +137,11 @@ namespace DA2.AdventureFramework.Editor
         private void RebuildWorkspace()
         {
             ResetUsages();
+            ResetLinkFilters();
             ResetSearch();
             objectCatalog.Clear();
             objectGroups.Clear();
-            gameplayLinks = Array.Empty<(GameplayPort, CanvasEdge)>();
+            gameplayLinks = Array.Empty<GameplayLinks.Link>();
             CreateGUI();
         }
 
@@ -176,6 +177,7 @@ namespace DA2.AdventureFramework.Editor
         private void OnDisable()
         {
             ResetUsages();
+            ResetLinkFilters();
             ResetSearch();
             viewport?.LoseFocus();
             viewport?.ClearThumbnails();
@@ -381,12 +383,12 @@ namespace DA2.AdventureFramework.Editor
             viewport.EdgeSelected += edge =>
             {
                 proxyEdgeIds = null;
-                SelectEdge(edge);
+                OpenEdge(edge);
             };
             viewport.ProxySelected += choices =>
             {
                 proxyEdgeIds = choices.Select(edge => edge.EdgeId).ToHashSet(StringComparer.Ordinal);
-                SelectEdge(choices.Count == 1 ? choices[0].EdgeId : null);
+                if (choices.Count == 1) OpenEdge(choices[0].EdgeId); else SelectEdge(null);
             };
             viewport.LayoutCommitted += changes => Run(() =>
             {
@@ -794,10 +796,30 @@ namespace DA2.AdventureFramework.Editor
                 var valid = matches.Where(r => !r.IsScene && r.NodeId != null).Select(r => r.NodeId).ToHashSet();
                 foreach (string key in proxies.Keys.Where(id => !valid.Contains(id)).ToArray()) proxies.Remove(key);
             }
-            gameplayLinks = GameplayLinks.Project(knownObjects, workspace).ToArray();
+            gameplayLinks = GameplayLinks.Merge(knownObjects, workspace, Usages);
+            if (!Outdated && Report != null)
+                foreach (var link in gameplayLinks)
+                {
+                    var loc = link.Row.Location;
+                    var issue = Report.Diagnostics.FirstOrDefault(d => d.SubjectKind == "Rule" &&
+                        d.SubjectId == loc.RuleId && d.SourceLocator == link.Row.Context.AssetPath &&
+                        d.Severity == AdventureSeverity.Error && d.Message.Contains(" " + loc.MemberId + " "));
+                    link.Problem ??= issue?.Message;
+                }
+            if (!filters.Active)
+                foreach (var row in Usages.Rows)
+                    if (row.Role == UsageRole.Definition && row.Key.Kind == ReferenceKind.Object &&
+                        !string.IsNullOrEmpty(row.Raw) && closed.TryGetValue(row.Context.SceneGuid, out var parent))
+                        proxies.TryAdd(workspace.FindObjectLayout(row.Context.SceneGuid, row.Raw)?.NodeId ??
+                            CanvasWorkspace.ObjectNodeId("", row.Raw), parent);
+            edgeInfo.Clear();
+            foreach (var link in gameplayLinks)
+                edgeInfo.Add(link.Edge.EdgeId, link);
+            FilterEdges();
+            viewport.DescribeEdge = EdgeLabel;
             viewport.Workspace = workspace;
             viewport.RequireBothEndpoints = filters.Active;
-            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(),
+            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, visibleLinks,
                 proxies, temporary, childCard, filters.Active ? Included : null);
             if (detail == null && retainedSelection != null)
             {
@@ -865,12 +887,17 @@ namespace DA2.AdventureFramework.Editor
             {
                 selectedGuid = key;
                 selectedObjectKey = null;
+                bool filtered = onlySelected;
+                CaptureScope();
+                if (filtered) RefreshLinks();
                 DrawInspector();
                 return;
             }
 
             selectedGuid = node.SceneGuid;
             selectedObjectKey = key;
+            CaptureScope();
+            if (onlySelected) RefreshLinks();
             DrawInspector();
             if (node.Target)
             {
@@ -897,6 +924,8 @@ namespace DA2.AdventureFramework.Editor
                     proxyEdgeIds = null;
                     viewport.SetSelectedEdge(null);
                     viewport.SetSelection(selectedObjectKey);
+                    CaptureScope();
+                    if (onlySelected) RefreshLinks();
                     DrawInspector();
                     return;
                 }
@@ -912,10 +941,10 @@ namespace DA2.AdventureFramework.Editor
         {
             LeaveResults();
             retainedSelection = null;
+            if (selectedGuid != null || selectedObjectKey != null) CaptureScope();
             selectedEdgeId = edgeId;
             selectedGuid = null;
             selectedObjectKey = null;
-            viewport.SetSelection(null);
             viewport.SetSelectedEdge(edgeId);
             DrawInspector();
         }
@@ -937,19 +966,121 @@ namespace DA2.AdventureFramework.Editor
             return null;
         }
 
-        private IEnumerable<CanvasEdge> CanvasLinks() => workspace.PresentationEdges.Concat(gameplayLinks.Select(link => link.Edge));
+        internal enum EdgeFilter { All, Gameplay, Presentation, StateChange, SceneTransition, Errors }
+        EdgeFilter edgeFilter;
+        bool onlySelected;
+        string scopeNode, scopeGroup;
+        CanvasEdge[] visibleLinks = Array.Empty<CanvasEdge>();
+        readonly Dictionary<string, GameplayLinks.Link> edgeInfo = new();
+
+        void ResetLinkFilters()
+        {
+            scopeNode = scopeGroup = null;
+            edgeFilter = EdgeFilter.All;
+            onlySelected = false;
+            edgeInfo.Clear();
+            visibleLinks = Array.Empty<CanvasEdge>();
+        }
+
+        void CaptureScope()
+        {
+            scopeGroup = selectedObjectKey == null ? selectedGuid : null;
+            scopeNode = FindObjectNode(selectedObjectKey)?.NodeId ?? workspace?.Find(scopeGroup)?.NodeId;
+            if (scopeNode == null) onlySelected = false;
+        }
+
+        void FilterEdges()
+        {
+            var scope = new HashSet<string>();
+            if (onlySelected && scopeNode != null)
+            {
+                scope.Add(scopeNode);
+                if (scopeGroup != null)
+                {
+                    foreach (var node in objectCatalog.KnownNodes.Where(n => n.SceneGuid == scopeGroup)) scope.Add(node.NodeId);
+                    foreach (var node in workspace.ObjectLayouts.Where(n => n.SceneGuid == scopeGroup)) scope.Add(node.NodeId);
+                    foreach (var row in Usages.Rows.Where(r => r.Context.SceneGuid == scopeGroup && r.Role == UsageRole.Definition &&
+                        r.Key.Kind == ReferenceKind.Object)) scope.Add(CanvasWorkspace.ObjectNodeId("", row.Raw));
+                }
+            }
+            // Invalid identities and broken targets both lack an ID. They are never the same endpoint.
+            scope.Remove(null);
+            bool Include(CanvasEdge edge)
+            {
+                if (scope.Count > 0 && !scope.Contains(edge.From.NodeId) && !scope.Contains(edge.To.NodeId)) return false;
+                edgeInfo.TryGetValue(edge.EdgeId, out var info);
+                return edgeFilter switch
+                {
+                    EdgeFilter.Gameplay => edge.Kind == CanvasEdgeKind.Gameplay,
+                    EdgeFilter.Presentation => edge.Kind == CanvasEdgeKind.Presentation,
+                    EdgeFilter.StateChange => info?.Row.Location.ExpectedKind == nameof(ActionKind.SetObjectState),
+                    EdgeFilter.SceneTransition => info?.Row.Location.ExpectedKind == nameof(ActionKind.LoadScene),
+                    EdgeFilter.Errors => info?.Problem != null,
+                    _ => true
+                };
+            }
+            visibleLinks = gameplayLinks.Select(l => l.Edge).Concat(workspace.PresentationEdges).Where(Include).ToArray();
+            if (selectedEdgeId != null && !visibleLinks.Any(e => e.EdgeId == selectedEdgeId)) selectedEdgeId = null;
+        }
+
+        void ChangeFilter(EdgeFilter filter, bool selected)
+        {
+            edgeFilter = filter;
+            onlySelected = selected;
+            proxyEdgeIds = null;
+            RefreshLinks();
+            DrawInspector();
+        }
+
+        void RefreshLinks()
+        {
+            FilterEdges();
+            viewport.SetEdges(visibleLinks);
+            viewport.SetSelectedEdge(selectedEdgeId);
+        }
+
+        string EdgeLabel(CanvasEdge edge) => edgeInfo.TryGetValue(edge.EdgeId, out var link)
+            ? $"{link.Row.Context.OwnerId} → {link.Row.Raw} · {link.Label}"
+            : $"{DescribeEndpoint(edge.From.NodeId)} → {DescribeEndpoint(edge.To.NodeId)} · Presentation";
+
+        void OpenEdge(string id)
+        {
+            if (edgeInfo.TryGetValue(id, out var link)) Reveal(link.Row);
+            else SelectEdge(id);
+        }
+
+        private IEnumerable<CanvasEdge> CanvasLinks() => visibleLinks;
 
         private void DrawEdgesInspector()
         {
-            inspector.Add(new Label(proxyEdgeIds == null ? "Canvas links" : "Collapsed group links"));
-            if (!CanvasLinks().Any())
-                inspector.Add(new Label("Right-click a node to start a presentation link."));
+            inspector.Add(new Label(proxyEdgeIds == null ? "Canvas links" : "Choose a link"));
+            var filter = new EnumField("Links", edgeFilter) { name = "edge-filter" };
+            filter.RegisterValueChangedCallback(e => ChangeFilter((EdgeFilter)e.newValue, onlySelected));
+            inspector.Add(filter);
+            var selected = new Toggle("Only selected node") { name = "edge-scope", value = onlySelected };
+            selected.SetEnabled(scopeNode != null);
+            selected.RegisterValueChangedCallback(e => ChangeFilter(edgeFilter, e.newValue));
+            inspector.Add(selected);
+            inspector.Add(new Button(() => ChangeFilter(EdgeFilter.All, false)) { text = "Reset links" });
+            if (workspace.Game)
+            {
+                inspector.Add(new Label(Usages.Sources.Any() ? Usages.Status : "Unscanned · Scan to include closed scenes"));
+                foreach (var source in Usages.Sources.Where(s => s.Scene))
+                    inspector.Add(new Label($"{source.Path} · {(source.State == UsageIndex.Freshness.Current ? source.Live ? "Live" : "File" : source.State.ToString())}"));
+                inspector.Add(new Button(() =>
+                {
+                    if (Usages.Running) CancelUsageScan(); else ScanUsages();
+                    DrawInspector();
+                }) { text = Usages.Running ? "Cancel scan" : "Scan links" });
+            }
+            if (!CanvasLinks().Any() && (!workspace.Game || Usages.Complete))
+                inspector.Add(new Label("No matching links."));
             foreach (var edge in CanvasLinks().Where(edge =>
                 proxyEdgeIds == null || proxyEdgeIds.Contains(edge.EdgeId)))
             {
-                string from = DescribeEndpoint(edge.From.NodeId);
-                string to = DescribeEndpoint(edge.To.NodeId);
-                var choose = new Button(() => SelectEdge(edge.EdgeId)) { text = $"{from} → {to}", name = "edge-" + edge.EdgeId };
+                var choose = new Button(() => OpenEdge(edge.EdgeId)) { text = EdgeLabel(edge), name = "edge-" + edge.EdgeId };
+                choose.style.whiteSpace = WhiteSpace.Normal;
+                choose.style.height = StyleKeyword.Auto;
                 choose.EnableInClassList("adventure-edge-selected", selectedEdgeId == edge.EdgeId);
                 inspector.Add(choose);
                 if (selectedEdgeId != edge.EdgeId)
@@ -957,15 +1088,10 @@ namespace DA2.AdventureFramework.Editor
                 var visual = viewport.EdgeVisuals.FirstOrDefault(item => item.Edge.EdgeId == edge.EdgeId);
                 if (visual.MissingFrom || visual.MissingTo)
                     inspector.Add(new HelpBox("A linked node is hidden, missing or unavailable.", HelpBoxMessageType.Warning));
+                if (edge.Kind != CanvasEdgeKind.Presentation) continue;
                 var remove = new Button(() => Run(() =>
                 {
-                    if (edge.Kind == CanvasEdgeKind.Gameplay)
-                    {
-                        ConfirmLink(gameplayLinks.First(link => link.Edge.EdgeId == edge.EdgeId).Port);
-                        return;
-                    }
-                    else
-                        workspace.RemovePresentationEdge(edge);
+                    workspace.RemovePresentationEdge(edge);
                     selectedEdgeId = null;
                     RefreshObjects();
                 })) { text = "Remove Link" };
@@ -1176,7 +1302,7 @@ namespace DA2.AdventureFramework.Editor
             var row = new VisualElement { name = "rule-port-" + port.MemberId };
             using var serialized = new SerializedObject(port.Set);
             string value = port.Find(serialized.FindProperty("triggerBindings"))?.stringValue;
-            var edge = gameplayLinks.FirstOrDefault(link => link.Edge.EdgeId == port.EdgeId).Edge;
+            var edge = gameplayLinks.FirstOrDefault(link => link.Port.Set == port.Set && link.OriginalId == port.EdgeId)?.Edge;
             var label = new Label(edge != null ? DescribeEndpoint(edge.To.NodeId) :
                 (port.Destination == CanvasNodeKind.Object && string.IsNullOrEmpty(value) ? "This Object" : "Choose Scene"));
             row.Add(label);
@@ -1203,7 +1329,13 @@ namespace DA2.AdventureFramework.Editor
                 message.text = "Right-click a destination and choose Gameplay Link / Connect Here.";
             }) { text = "Choose on Canvas" });
             if (!string.IsNullOrEmpty(value) || port.Destination == CanvasNodeKind.Scene)
-                row.Add(new Button(() => ConfirmLink(port)) { text = "Clear Link" });
+            {
+                bool focused = focusField is { } field && field.SetId == port.Set.RuleSetId &&
+                    field.RuleId == port.RuleId && field.MemberId == port.MemberId &&
+                    field.Field == (port.IsCondition ? "condition.operand" :
+                        port.Destination == CanvasNodeKind.Scene ? "action.args.scene.value" : "action.args.operand");
+                row.Add(new Button(() => ConfirmLink(port)) { text = focused ? "Remove Link" : "Clear Link" });
+            }
             if (portDiagnostic != null && portDiagnostic.SubjectId == port.MemberId)
                 row.Add(new HelpBox(portDiagnostic.Message, HelpBoxMessageType.Error));
             return row;
@@ -1762,6 +1894,7 @@ namespace DA2.AdventureFramework.Editor
         private void OnPlayModeStateChanged(PlayModeStateChange state)
         {
             ResetUsages();
+            ResetLinkFilters();
             ResetSearch();
             QueueSceneRefresh();
         }

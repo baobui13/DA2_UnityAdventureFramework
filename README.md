@@ -78,6 +78,10 @@ Open **View** to manage bookmarks, enable the minimap, or turn on thumbnails. Us
 
 ## Find and change references
 
+Open **Edges → Scan links** to include closed scenes. A file or stale result is a snapshot. Selecting a gameplay link opens its scene additively and checks the owner, rule and member before focusing the field. Hover over a line for its trigger and step. Click overlapping lines to choose a source. Removing a presentation line leaves the rules intact.
+
+Select a node before opening **Edges** to enable **Only selected node**. It includes incoming and outgoing links, including children of a scene. Combine it with **State Change**, **Scene Transition** or **Errors**. **Reset links** clears both filters for this window.
+
 1. Open **Find Usages** on the Canvas, a node, or a rule field. Choose a type and enter an ID, including a broken ID. Animation cues also need the target object ID.
 2. Select **Refresh / Retry** if the scan is incomplete or stale. The scan reads registered scenes and linked content, including inactive objects and disabled rules. Select a result to open its source. Counts separate direct fields from implicit uses and shared contexts.
 3. Expand **Rename ID / Retarget Selected**. Rename requires all direct references and updates the definition and its mirrors. To redirect only selected fields, enter an existing ID and choose **Preview Retarget Selected**. Shared fields affect every listed context. Animation cues support lookup only.

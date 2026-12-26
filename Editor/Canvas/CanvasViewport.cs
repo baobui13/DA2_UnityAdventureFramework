@@ -387,6 +387,15 @@ namespace DA2.AdventureFramework.Editor
             RegisterCallback<PointerUpEvent>(OpenContextMenu, TrickleDown.TrickleDown);
             RegisterCallback<PointerDownEvent>(OnPointerDown, TrickleDown.TrickleDown);
             RegisterCallback<PointerMoveEvent>(OnPointerMove);
+            RegisterCallback<TooltipEvent>(evt =>
+            {
+                if (IsGesturing || DescribeEdge == null || !float.IsFinite(hoverPoint.x)) return;
+                var hits = PickEdges(this.WorldToLocal(hoverPoint));
+                if (hits.Count == 0) return;
+                evt.tooltip = string.Join("\n", hits.Select(DescribeEdge));
+                evt.rect = new Rect(hoverPoint, Vector2.one);
+                evt.StopPropagation();
+            });
             RegisterCallback<PointerUpEvent>(OnPointerUp);
             RegisterCallback<PointerCaptureOutEvent>(evt =>
             {
@@ -411,7 +420,7 @@ namespace DA2.AdventureFramework.Editor
         {
             CancelGesture();
             toggleScene = toggle;
-            edges = projectedEdges;
+
             proxies.Clear();
             foreach (var pair in collapsedChildren)
                 proxies.Add(pair.Key, pair.Value);
@@ -478,8 +487,7 @@ namespace DA2.AdventureFramework.Editor
             }
             primary = selected != null && selection.Contains(selected) ? selected : selection.FirstOrDefault();
             DrawSelection();
-            RebuildEdges();
-            BuildProxyButtons();
+            SetEdges(projectedEdges);
             minimap.SetEnabled(cardOrder.Count > 0);
             QueueThumbnails();
             if (ShowMap) minimap.MarkDirtyRepaint();
@@ -841,12 +849,11 @@ namespace DA2.AdventureFramework.Editor
             if (!blank && !groupBackground)
                 return;
 
-            string edge = PickEdge(this.WorldToLocal((Vector2)evt.position));
-            if (edge != null)
+            var hits = PickEdges(this.WorldToLocal((Vector2)evt.position));
+            if (hits.Count > 0)
             {
-                SetSelection(null);
-                SetSelectedEdge(edge);
-                EdgeSelected?.Invoke(edge);
+                if (hits.Count == 1) EdgeSelected?.Invoke(hits[0].EdgeId);
+                else ProxySelected?.Invoke(hits);
                 evt.StopPropagation();
                 return;
             }
@@ -904,8 +911,10 @@ namespace DA2.AdventureFramework.Editor
             evt.StopPropagation();
         }
 
+        Vector2 hoverPoint;
         private void OnPointerMove(PointerMoveEvent evt)
         {
+            hoverPoint = evt.position;
             if (evt.pointerId != pointerId)
                 return;
             var cursor = this.WorldToLocal((Vector2)evt.position);
@@ -1134,6 +1143,14 @@ namespace DA2.AdventureFramework.Editor
             ZoomChanged?.Invoke(zoom);
         }
 
+        internal void SetEdges(IReadOnlyList<CanvasEdge> projectedEdges)
+        {
+            edges = projectedEdges;
+            hoverPoint = Vector2.negativeInfinity;
+            RebuildEdges();
+            BuildProxyButtons();
+        }
+
         private void RebuildEdges()
         {
             anchors.Clear();
@@ -1288,14 +1305,17 @@ namespace DA2.AdventureFramework.Editor
         internal IReadOnlyList<CanvasEdge> EdgesAtProxy(string nodeId, CanvasPortKey port) =>
             nodeId != null && proxyEdges.TryGetValue(nodeId + port, out var choices) ? choices : Array.Empty<CanvasEdge>();
 
-        internal string PickEdge(Vector2 viewportPoint)
+        internal Func<CanvasEdge, string> DescribeEdge;
+        internal string PickEdge(Vector2 point) => PickEdges(point).FirstOrDefault()?.EdgeId;
+
+        internal List<CanvasEdge> PickEdges(Vector2 viewportPoint)
         {
+            var hits = new List<CanvasEdge>();
             Vector2 point = ViewToGraph(viewportPoint);
             float max = 7f / zoom;
             foreach (var visual in visuals)
-                if (visual.Hits(point, max))
-                    return visual.Edge.EdgeId;
-            return null;
+                if (visual.Hits(point, max)) hits.Add(visual.Edge);
+            return hits;
         }
 
         private void DrawEdges(MeshGenerationContext context, int firstEdge)

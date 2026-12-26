@@ -182,6 +182,250 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             Assert.That(workspace.TryGetObjectLayout(Kitchen, "Legacy", out var restored) && restored == child, Is.True);
         }
 
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator FindUsagesRevealsBoundChoiceAndProfileFields()
+        {
+            RequireGraphics();
+            var previous = Selection.activeObject;
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var dialogue = ScriptableObject.CreateInstance<DialogueDefinition>();
+            ReferenceFieldsTests.SetChoice(dialogue, new RuleCondition(ConditionKind.HasItem, "choice-key"));
+            AssetDatabase.CreateAsset(dialogue, folder + "/Choice.asset");
+            using (var data = new SerializedObject(game.ContentConfig))
+            {
+                var list = data.FindProperty("dialogues");
+                list.arraySize = 1;
+                list.GetArrayElementAtIndex(0).objectReferenceValue = dialogue;
+                data.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssetIfDirty(game.ContentConfig);
+            }
+            try
+            {
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                var root = window.rootVisualElement;
+                for (int i = 0; i < 6; i++) yield return null;
+                Submit(root.Q<Button>("find-usages"));
+                for (int i = 0; i < 20 && window.Usages.Running; i++) yield return null;
+                foreach (var (kind, id, field) in new[] { (ReferenceKind.Item, "choice-key", "condition.operand"),
+                             (ReferenceKind.AudioCue, "gardenMusic", "profiles.music") })
+                {
+                    root.Q<EnumField>("usage-kind").value = kind;
+                    root.Q<TextField>("usage-id").value = id;
+                    var result = root.Query<Button>("usage-row").ToList().Single(b => ((UsageRow)b.userData).Location.Field == field);
+                    var row = (UsageRow)result.userData;
+                    Submit(result);
+                    for (int i = 0; i < 6; i++) yield return null;
+                    var input = root.Q<TextField>("asset-reference");
+                    Assert.NotNull(input, string.Join(" | ", root.Query<Label>().ToList().Select(label => label.text)));
+                    Assert.AreEqual(row.Location, input.userData);
+                    Assert.AreEqual(id, input.value);
+                    Assert.AreEqual(row.Location.Source, ReferenceFields.Source(Selection.activeObject));
+                    Assert.IsTrue(input == root.panel.focusController.focusedElement ||
+                        input.Contains(root.panel.focusController.focusedElement as VisualElement));
+                    Debug.Log($"I04 {row.Location.ChoiceId} {field} → {input.bindingPath}");
+                }
+            }
+            finally { Selection.activeObject = previous; }
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator CollapsedLinksResolveAfterReorderReloadCancellationAndDeletion()
+        {
+            RequireGraphics();
+            var previous = Selection.activeObject;
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(folder + "/Kitchen.unity",
+                UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            try
+            {
+                var door = GameplayLinkTests.PrepareLinks(workspace, game, scene);
+                var kitchen = workspace.Find(door.SceneGuid);
+                workspace.SetCollapsed(kitchen, true);
+                var set = door.Rules;
+                var first = new GameplayPort(set, "click", "first", CanvasNodeKind.Scene);
+                RuleAuthoring.Edit(set, "Add another Click rule", triggers =>
+                {
+                    var rules = triggers.GetArrayElementAtIndex(0).FindPropertyRelative("rules");
+                    rules.arraySize = 2;
+                    var added = rules.GetArrayElementAtIndex(1);
+                    added.FindPropertyRelative("ruleId").stringValue = "other";
+                    added.FindPropertyRelative("conditions").arraySize = 0;
+                    var actions = added.FindPropertyRelative("actions");
+                    actions.arraySize = 1;
+                    actions.GetArrayElementAtIndex(0).FindPropertyRelative("actionId").stringValue = "other-load";
+                    rules.MoveArrayElement(1, 0);
+                });
+                var other = new GameplayPort(set, "other", "other-load", CanvasNodeKind.Scene);
+                var key = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<ObjectBinding>(true))
+                    .Single(b => b.name == "BrassKey").RuleSet;
+                RuleAuthoring.Edit(key, "Same rule ID on different owner", triggers =>
+                    triggers.GetArrayElementAtIndex(0).FindPropertyRelative("rules").GetArrayElementAtIndex(0)
+                        .FindPropertyRelative("ruleId").stringValue = "click");
+                AssetDatabase.SaveAssetIfDirty(workspace);
+                AssetDatabase.ImportAsset(AssetDatabase.GetAssetPath(set), ImportAssetOptions.ForceUpdate);
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                var root = window.rootVisualElement;
+                Button Named(string label) => root.Query<Button>().ToList().First(b => b.text == label);
+                for (int i = 0; i < 6; i++) yield return null;
+                Submit(Named("Edges"));
+                Submit(Named("Scan links"));
+                for (int i = 0; i < 20 && window.Usages.Running; i++) yield return null;
+                Assert.IsTrue(window.Usages.Complete, window.Usages.Status);
+                var view = root.Q<CanvasViewport>();
+                Assert.That(root.Q<Button>("edge-" + first.EdgeId).text, Does.Contain("File"));
+                Submit(root.Q<Button>("find-usages"));
+                Submit(root.Q<Button>("usage-retry"));
+                Submit(Named("Cancel scan"));
+                Submit(Named("Edges"));
+                Assert.That(root.Q<Button>("edge-" + first.EdgeId).text, Does.Contain("Stale"));
+                Submit(Named("Scan links"));
+                for (int i = 0; i < 20 && window.Usages.Running; i++) yield return null;
+                Assert.That(root.Q<Button>("edge-" + first.EdgeId).text, Does.Contain("File"));
+                var visual = view.EdgeVisuals.Single(v => v.Edge.EdgeId == first.EdgeId);
+                Assert.AreEqual(kitchen.NodeId, visual.FromProxy);
+                var position = view.LocalToWorld(view.GraphToView(visual.Point(.5f)));
+                Send(view, EventType.MouseDown, position);
+                var open = window.OpenLinkScene;
+                var original = Selection.activeObject;
+                window.OpenLinkScene = _ => new CommandResult<string>(CommandStatus.Cancelled);
+                Submit(root.Q<Button>("edge-" + first.EdgeId));
+                Assert.AreEqual(original, Selection.activeObject);
+                Assert.IsFalse(UnityEngine.SceneManagement.SceneManager.GetSceneByPath(folder + "/Kitchen.unity").isLoaded);
+                window.OpenLinkScene = open;
+                foreach (var port in new[] { other, first })
+                {
+                    Submit(root.Q<Button>("edge-" + port.EdgeId));
+                    for (int i = 0; i < 8; i++) yield return null;
+                    var focused = root.panel.focusController.focusedElement as VisualElement;
+                    Assert.IsTrue(focused?.userData is FieldLocator, focused?.ToString() ?? "No focus");
+                    var loc = (FieldLocator)focused.userData;
+                    Assert.AreEqual(port.MemberId, loc.MemberId);
+                    Assert.AreEqual(port.RuleId, loc.RuleId);
+                    Assert.AreEqual(set.RuleSetId, loc.SetId);
+                    window.Back();
+                    Submit(Named("Edges"));
+                }
+                var stale = root.Q<Button>("edge-" + other.EdgeId);
+                RuleAuthoring.Edit(set, "Remove member", triggers => triggers.GetArrayElementAtIndex(0)
+                    .FindPropertyRelative("rules").GetArrayElementAtIndex(0).FindPropertyRelative("actions").arraySize = 0);
+                Submit(stale);
+                Assert.IsNull(root.Q("rule-inspector"));
+                Assert.IsTrue(root.Query<Label>().ToList().Any(l => l.text?.Contains("Missing") == true));
+            }
+            finally
+            {
+                if (window) window.Close();
+                scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(folder + "/Kitchen.unity");
+                if (scene.isLoaded) UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+                Selection.activeObject = previous;
+            }
+        }
+
+        [UnityTest, Explicit("Requires an attached Editor window with graphics.")]
+        public IEnumerator EdgeFiltersOverlapAndRevealUseLogicalMemberIds()
+        {
+            RequireGraphics();
+            var previous = Selection.activeObject;
+            var game = KitchenGardenFixture.Create(folder, false);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var scene = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(folder + "/Kitchen.unity",
+                UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            try
+            {
+                var door = GameplayLinkTests.PrepareLinks(workspace, game, scene);
+                var kitchen = workspace.Find(door.SceneGuid);
+                workspace.SetCollapsed(kitchen, false);
+                var presentation = workspace.PresentationEdges.Single();
+                AssetDatabase.SaveAssetIfDirty(workspace);
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                var root = window.rootVisualElement;
+                var view = root.Q<CanvasViewport>();
+                Button Named(string text) => root.Query<Button>().ToList().First(b => b.text == text);
+                for (int i = 0; i < 8; i++) yield return null;
+                Selection.activeGameObject = door.Target;
+                yield return null;
+                Submit(Named("Edges"));
+                var all = view.EdgeVisuals.Select(v => v.Edge).ToArray();
+                Assert.AreEqual(7, all.Length);
+                Assert.IsTrue(view.EdgeVisuals.Single(v => v.Edge.EdgeId.EndsWith(":broken")).MissingTo);
+                var point = view.GraphToView(view.EdgeVisuals.Single(v => v.Edge.EdgeId == presentation.EdgeId).Point(.5f));
+                var hits = view.PickEdges(point);
+                Assert.AreEqual(3, hits.Count);
+                Assert.AreEqual(presentation.EdgeId, hits.Last().EdgeId);
+                bool dirty = EditorUtility.IsDirty(workspace);
+                root.Q<Toggle>("edge-scope").value = true;
+                int[] counts = { 7, 6, 1, 1, 3, 1 };
+                foreach (AdventureCanvasWindow.EdgeFilter filter in Enum.GetValues(typeof(AdventureCanvasWindow.EdgeFilter)))
+                {
+                    root.Q<EnumField>("edge-filter").value = filter;
+                    var ids = view.EdgeVisuals.Select(v => v.Edge.EdgeId).ToArray();
+                    Assert.AreEqual(counts[(int)filter], ids.Length, filter.ToString());
+                    CollectionAssert.AreEquivalent(ids, all.Where(e => root.Q<Button>("edge-" + e.EdgeId) != null).Select(e => e.EdgeId));
+                    foreach (var visual in view.EdgeVisuals)
+                        Assert.Contains(visual.Edge, view.PickEdges(view.GraphToView(visual.Point(.5f))));
+                    Assert.IsTrue(view.PickEdges(point).All(e => ids.Contains(e.EdgeId)));
+                }
+                Submit(Named("Reset links"));
+                Assert.AreEqual(dirty, EditorUtility.IsDirty(workspace));
+                foreach (var hit in hits.Take(2))
+                {
+                    Send(view, EventType.MouseDown, view.LocalToWorld(point));
+                    Assert.NotNull(root.Q<Button>("edge-" + presentation.EdgeId));
+                    Assert.IsNull(root.Q<Button>("edge-" + all.First(e => e.EdgeId.EndsWith(":broken")).EdgeId));
+                    Submit(root.Q<Button>("edge-" + hit.EdgeId));
+                    for (int i = 0; i < 8; i++) yield return null;
+                    var focused = root.panel.focusController.focusedElement as VisualElement;
+                    Assert.IsTrue(focused?.userData is FieldLocator, focused?.ToString() ?? "No focus");
+                    var loc = (FieldLocator)focused.userData;
+                    Assert.AreEqual(hit.EdgeId.Split(':').Last(), loc.MemberId);
+                    Assert.AreEqual("action.args.scene.value", loc.Field);
+                    Debug.Log($"I04 focused {loc.Trigger}/{loc.RuleId}/{loc.MemberId}/{loc.Field}");
+                    window.Back();
+                    Submit(Named("Edges"));
+                }
+                Submit(root.Q<Button>("edge-" + presentation.EdgeId));
+                Submit(Named("Remove Link"));
+                Assert.IsEmpty(workspace.PresentationEdges);
+                Assert.AreEqual(2, view.EdgeVisuals.Count(v => v.Edge.To.NodeId == presentation.To.NodeId));
+                var key = scene.GetRootGameObjects().SelectMany(r => r.GetComponentsInChildren<ObjectBinding>(true))
+                    .Single(b => b.name == "BrassKey");
+                Selection.activeGameObject = key.gameObject;
+                yield return null;
+                Submit(Named("Edges"));
+                root.Q<Toggle>("edge-scope").value = true;
+                Assert.AreEqual(2, view.EdgeVisuals.Count, "Both incoming object references");
+                var groupTitle = view.Query<Label>("node-title").ToList().First(l =>
+                    l.parent.parent.userData is SceneNode n && n.NodeId == kitchen.NodeId);
+                Send(groupTitle, EventType.MouseDown, groupTitle.worldBound.center);
+                Send(groupTitle, EventType.MouseUp, groupTitle.worldBound.center);
+                Submit(Named("Edges"));
+                Assert.AreEqual(6, view.EdgeVisuals.Count, "Kitchen includes Door and BrassKey");
+                root.Q<EnumField>("edge-filter").value = AdventureCanvasWindow.EdgeFilter.Errors;
+                window.Bind(workspace, SceneCatalog.Reader);
+                Submit(Named("Edges"));
+                Assert.AreEqual(AdventureCanvasWindow.EdgeFilter.All, root.Q<EnumField>("edge-filter").value);
+                Assert.IsFalse(root.Q<Toggle>("edge-scope").value);
+            }
+            finally
+            {
+                if (window) window.Close();
+                UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+                Selection.activeObject = previous;
+            }
+        }
+
         [UnityTest, Explicit("Requires an attached Editor window with graphics.")]
         public IEnumerator MixedDragSkipsLockedNodeAndInspectorRejectsPosition()
         {
@@ -541,6 +785,22 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
                 }
                 Submit(find);
                 Assert.AreEqual("changed-id", root.Q<TextField>("usage-id").value);
+                window.Back();
+                Assert.AreEqual("missing-id", root.Q<TextField>("usage-id")?.value);
+                var last = root.Query<Button>("usage-row").ToList().Single();
+                Assert.AreEqual("give-25", ((UsageRow)last.userData).Location.MemberId);
+                Assert.AreEqual(count, window.Usages.Inspections);
+
+                root.Q<EnumField>("usage-kind").value = ReferenceKind.Scene;
+                root.Q<TextField>("usage-id").value = game.Scenes[0].SceneId.ToString();
+                var entry = root.Query<Button>("usage-row").ToList().Single(b =>
+                    ((UsageRow)b.userData).Location.Field == "sceneId.value");
+                Submit(entry);
+                yield return null;
+                Assert.IsTrue(window.Detail?.IsScene);
+                Assert.IsTrue(root.Query<Button>().ToList().Any(b => b.text == "Open for Editing"));
+                window.Back();
+                Assert.AreEqual(game.Scenes[0].SceneId.ToString(), root.Q<TextField>("usage-id")?.value);
             }
             finally
             {

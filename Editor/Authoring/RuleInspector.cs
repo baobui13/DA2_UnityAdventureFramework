@@ -8,6 +8,18 @@ namespace DA2.AdventureFramework.Editor
 {
     internal static class RuleInspector
     {
+        internal static void FocusReference(VisualElement field, FieldLocator locator)
+        {
+            field.userData = locator;
+            field.style.borderLeftWidth = 3;
+            field.style.borderLeftColor = new UnityEngine.Color(.3f, .8f, 1);
+            field.schedule.Execute(() =>
+            {
+                field.Focus();
+                field.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(field);
+            });
+        }
+
         public static void Draw(VisualElement host, ObjectRuleSet set, Action refresh,
             Func<GameplayPort, VisualElement> portView, ContentConfig content, string focusRule = null,
             Action<UsageRow> find = null, FieldLocator? focus = null)
@@ -54,10 +66,18 @@ namespace DA2.AdventureFramework.Editor
                     if (focus.HasValue && focus.Value.Equals(loc))
                     {
                         parent.value = true;
-                        button.schedule.Execute(() =>
+                        parent.schedule.Execute(() =>
                         {
-                            button.Focus();
-                            button.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(button);
+                            var port = parent.Q("rule-port-" + loc.MemberId);
+                            VisualElement field = loc.Field != "action.args.text" ? port?.Q<Button>() : null;
+                            if (field == null)
+                            {
+                                string suffix = loc.Field.Substring(loc.Field.IndexOf('.') + 1);
+                                var property = parent.Query<PropertyField>().ToList().FirstOrDefault(f =>
+                                    f.bindingPath?.EndsWith("." + suffix, StringComparison.Ordinal) == true);
+                                field = property?.Q<TextField>();
+                            }
+                            if (field != null) FocusReference(field, loc);
                         });
                     }
                 }
