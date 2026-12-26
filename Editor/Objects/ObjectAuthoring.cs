@@ -55,6 +55,11 @@ namespace DA2.AdventureFramework.Editor
             Transform root;
             try { root = ResolveGameplayRoot(scene, game); }
             catch (InvalidOperationException) { return Array.Empty<GameObject>(); }
+            return ReadCandidates(scene, root);
+        }
+
+        internal static IReadOnlyList<GameObject> ReadCandidates(Scene scene, Transform root)
+        {
             var objects = new List<GameObject>();
             if (root)
             {

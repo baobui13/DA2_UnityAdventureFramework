@@ -68,7 +68,7 @@ namespace DA2.AdventureFramework.Editor
         internal static bool IsLoadedScene(Scene scene) => scene.IsValid() && scene.isLoaded
             && !EditorSceneManager.IsPreviewScene(scene) && PrefabStageUtility.GetCurrentPrefabStage()?.scene != scene;
 
-        private static string NormalizeGuid(string guid) =>
+        internal static string NormalizeGuid(string guid) =>
             Guid.TryParseExact(guid, "N", out var parsed) ? parsed.ToString("N") : guid;
 
     }

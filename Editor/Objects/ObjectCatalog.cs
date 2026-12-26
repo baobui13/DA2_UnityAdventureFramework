@@ -14,6 +14,11 @@ namespace DA2.AdventureFramework.Editor
         private readonly Dictionary<string, IReadOnlyList<GameObject>> loaded = new();
         private readonly Dictionary<string, IReadOnlyList<ObjectGraphNode>> observed = new();
 
+        internal static IEnumerable<IGrouping<string, ObjectBinding>> Bindings(Scene scene) =>
+            scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<ObjectBinding>(true))
+                .Where(binding => !string.IsNullOrEmpty(binding.TargetId))
+                .GroupBy(binding => binding.TargetId, System.StringComparer.OrdinalIgnoreCase);
+
         public void Invalidate() => loaded.Clear();
 
         public void Invalidate(Scene scene)

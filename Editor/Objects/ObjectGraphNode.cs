@@ -98,11 +98,9 @@ namespace DA2.AdventureFramework.Editor
             var counts = entries.Where(entry => entry.identity)
                 .GroupBy(entry => entry.identity.InstanceId ?? string.Empty, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(group => group.Key, group => group.Count(), StringComparer.OrdinalIgnoreCase);
-            var rulesByTarget = objects.Count == 0 ? new Dictionary<string, ObjectRuleSet>(StringComparer.OrdinalIgnoreCase)
-                : objects[0].scene.GetRootGameObjects().SelectMany(root => root.GetComponentsInChildren<ObjectBinding>(true))
-                    .Where(binding => !string.IsNullOrEmpty(binding.TargetId))
-                    .GroupBy(binding => binding.TargetId, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(group => group.Key, group => group.First().RuleSet, StringComparer.OrdinalIgnoreCase);
+            var rulesByTarget = objects.Count == 0 ? new Dictionary<string, ObjectRuleSet>()
+                : ObjectCatalog.Bindings(objects[0].scene).ToDictionary(group => group.Key,
+                    group => group.First().RuleSet, StringComparer.OrdinalIgnoreCase);
             var nodes = new List<ObjectGraphNode>(entries.Length);
             foreach (var entry in entries)
             {
