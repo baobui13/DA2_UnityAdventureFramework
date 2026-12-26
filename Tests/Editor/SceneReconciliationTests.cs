@@ -37,6 +37,7 @@ namespace DA2.AdventureFramework.Editor.Tests
                 window.Close();
             if (workspace)
             {
+                if (workspace.Game) Undo.ClearUndo(workspace.Game);
                 Undo.ClearUndo(workspace);
                 var key = $"DA2.AdventureWorkspace.{Application.dataPath}.{AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(workspace))}.View";
                 foreach (var suffix in new[] { ".X", ".Y", ".Zoom", ".Snap" })
@@ -45,6 +46,136 @@ namespace DA2.AdventureFramework.Editor.Tests
 
             if (!string.IsNullOrEmpty(fixtureFolder))
                 AssetDatabase.DeleteAsset(fixtureFolder);
+        }
+
+        private (GameConfig game, string guid) MissingWithoutReferences()
+        {
+            var game = KitchenGardenFixture.Create(scope);
+            Undo.ClearUndo(workspace);
+            workspace.Initialize(game, scope);
+            string guid = SceneAssetCommands.Create(scope, "Unused");
+            game.AddScene(new SceneRegistration(SceneId.New(), guid, "Unused"));
+            EditorUtility.SetDirty(game);
+            AssetDatabase.SaveAssetIfDirty(game);
+            workspace.Reconcile(scope);
+            var missing = workspace.Find(guid);
+            var source = workspace.Find(game.Scenes.First().UnityGuid);
+            var other = workspace.Find(game.Scenes[1].UnityGuid);
+            workspace.ConnectPresentation(source, missing);
+            workspace.ConnectPresentation(source, other);
+            workspace.CommitObjectLayout(guid, "placeholder", new Rect(80, 50, 200, 120));
+            var child = workspace.FindObjectLayout(guid, "placeholder");
+            using (var data = new SerializedObject(workspace))
+            {
+                var edges = data.FindProperty("presentationEdges");
+                edges.arraySize++;
+                edges.GetArrayElementAtIndex(edges.arraySize - 1).boxedValue = new CanvasEdge(
+                    Guid.NewGuid().ToString("N"), new CanvasPortRef(child.NodeId, CanvasPortKey.Out),
+                    new CanvasPortRef(other.NodeId, CanvasPortKey.In), CanvasEdgeKind.Presentation);
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+            workspace.SetLocked(new ICanvasNode[] { missing }, true);
+            workspace.Annotate(guid, "Keep until clean", null);
+            workspace.SetHidden(guid, true);
+            workspace.Save();
+            Assert.That(AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(guid)), Is.True);
+            workspace.Reconcile(scope);
+            return (game, guid);
+        }
+
+        [Test]
+        public void CleanMissingRollsBackBothWritesAndRestoresAllCanvasDataWithUndo()
+        {
+            var (game, guid) = MissingWithoutReferences();
+            string node = workspace.Find(guid).NodeId;
+            string before = EditorJsonUtility.ToJson(workspace);
+            string config = EditorJsonUtility.ToJson(game);
+            string gamePath = AssetDatabase.GetAssetPath(game);
+            string workspacePath = AssetDatabase.GetAssetPath(workspace);
+            string savedGame = File.ReadAllText(gamePath);
+            string savedCanvas = File.ReadAllText(workspacePath);
+            var impact = SceneImpact.Read(workspace, guid);
+            Assert.That(impact.Verified, Is.False);
+            Assert.That(impact.Blockers, Is.Empty);
+            Assert.That(impact.Links.Length, Is.EqualTo(2));
+            Assert.That(impact.DirectLinks, Is.EqualTo(1));
+            Assert.That(GameplaySceneCommands.Clean(workspace, impact, _ => false).Status, Is.EqualTo(CommandStatus.Cancelled));
+            int saves = 0;
+            var failure = GameplaySceneCommands.Clean(workspace, impact, _ => true, asset =>
+            {
+                if (++saves == 2) throw new IOException("Second asset failed");
+                AssetDatabase.SaveAssetIfDirty(asset);
+            });
+            Assert.That(failure.Status, Is.EqualTo(CommandStatus.Failed), failure.Diagnostic?.Message);
+            Assert.That(saves, Is.EqualTo(2));
+            Assert.That(EditorJsonUtility.ToJson(game), Is.EqualTo(config));
+            Assert.That(EditorJsonUtility.ToJson(workspace), Is.EqualTo(before));
+            Assert.That(File.ReadAllText(gamePath), Is.EqualTo(savedGame));
+            Assert.That(File.ReadAllText(workspacePath), Is.EqualTo(savedCanvas));
+
+            var preview = SceneImpact.Read(workspace, guid);
+            var clean = GameplaySceneCommands.Clean(workspace, preview, _ => true);
+            Assert.That(clean.Status, Is.EqualTo(CommandStatus.Success), clean.Diagnostic?.Message);
+            Assert.That(workspace.Find(guid), Is.Null);
+            Assert.That(workspace.IsHidden(guid) || workspace.IsLocked(node), Is.False);
+            Assert.That(workspace.GetAnnotation(guid), Is.Null);
+            Assert.That(workspace.ObjectLayouts.Any(x => x.SceneGuid == guid), Is.False);
+            Assert.That(workspace.PresentationEdges.Count, Is.EqualTo(1));
+            Assert.That(game.Scenes.Count, Is.EqualTo(2));
+            Assert.That(File.ReadAllText(workspacePath), Does.Not.Contain(guid));
+            Assert.That(File.ReadAllText(gamePath), Does.Not.Contain(guid));
+            Assert.That(GameplaySceneCommands.Clean(workspace, preview, _ => true).Status, Is.EqualTo(CommandStatus.Rejected));
+            Undo.PerformUndo();
+            Assert.That(EditorJsonUtility.ToJson(workspace), Is.EqualTo(before));
+            Assert.That(EditorJsonUtility.ToJson(game), Is.EqualTo(config));
+            Undo.PerformRedo();
+            workspace.Save();
+            AssetDatabase.SaveAssetIfDirty(game);
+            AssetDatabase.ImportAsset(workspacePath, ImportAssetOptions.ForceUpdate);
+            AssetDatabase.ImportAsset(gamePath, ImportAssetOptions.ForceUpdate);
+            workspace = AssetDatabase.LoadAssetAtPath<CanvasWorkspace>(workspacePath);
+            workspace.Reconcile(scope);
+            Assert.That(workspace.Find(guid), Is.Null);
+            Assert.That(game.Scenes.Count, Is.EqualTo(2));
+        }
+
+        [Test]
+        public void HistorySourceIsAllowedButDestinationAndAnotherMissingSourceBlockCleanup()
+        {
+            var (game, guid) = MissingWithoutReferences();
+            var migration = ScriptableObject.CreateInstance<ContentMigration>();
+            AssetDatabase.CreateAsset(migration, fixtureFolder + "/Migration.asset");
+            var id = game.Scenes.Last().SceneId;
+            using (var data = new SerializedObject(game))
+            {
+                var refs = data.FindProperty("migrationRefs");
+                refs.arraySize = 1;
+                refs.GetArrayElementAtIndex(0).FindPropertyRelative("migration").objectReferenceValue = migration;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+            void SetMapping(SceneId from, SceneId to)
+            {
+                using var data = new SerializedObject(migration);
+                var scenes = data.FindProperty("scenes");
+                scenes.arraySize = 1;
+                var row = scenes.GetArrayElementAtIndex(0);
+                row.FindPropertyRelative("fromId").stringValue = from.ToString();
+                row.FindPropertyRelative("toId").stringValue = to.ToString();
+                data.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssetIfDirty(migration);
+            }
+            AssetDatabase.SaveAssetIfDirty(game);
+            SetMapping(id, game.EntrySceneId);
+            Assert.That(SceneImpact.Read(workspace, guid).Blockers, Is.Empty);
+            SetMapping(game.EntrySceneId, id);
+            var blocked = SceneImpact.Read(workspace, guid);
+            Assert.That(blocked.Blockers.Single(), Does.Contain("scenes.toId"));
+            Assert.That(GameplaySceneCommands.Clean(workspace, blocked, _ => true).Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(GameplaySceneCommands.Unregister(game, id).Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(game.Scenes.First().UnityGuid)), Is.True);
+            Assert.Throws<InvalidOperationException>(() => SceneImpact.Read(workspace, guid));
+            Assert.That(GameplaySceneCommands.Unregister(game, id).Status, Is.EqualTo(CommandStatus.Rejected));
+            Assert.That(workspace.Find(guid), Is.Not.Null);
         }
 
         [Test]

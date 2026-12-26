@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Collections.Generic;
+using System.IO;
 using UnityEditor;
 using UnityEditor.SceneManagement;
 using UnityEngine;
@@ -34,6 +36,51 @@ namespace DA2.AdventureFramework.Editor
             return SaveRegistration(game, registration, step, () => game.AddScene(registration));
         }
 
+        public static CommandResult<SceneRegistration> SetEntry(GameConfig game, string guid, Action<GameConfig> save = null)
+        {
+            const string step = "Set as Entry";
+            if (!TryReadMap(game, out var map, out var error))
+                return Reject(game, step, guid, error);
+
+            var target = map.Find(guid);
+            var info = SceneCatalog.Resolve(guid, "Assets");
+            if (target == null || !CanRegister(game, info) || map.Find(target.SceneId) != target)
+                return Reject(game, step, guid, "Choose a registered gameplay scene.");
+
+            if (!AssetDatabase.IsOpenForEdit(game) || new FileInfo(AssetDatabase.GetAssetPath(game)).IsReadOnly)
+                return Reject(game, step, guid, "Check out GameConfig before changing Entry.");
+            var loaded = SceneManager.GetSceneByPath(info.Path);
+            if (SceneCatalog.IsLoadedScene(loaded) && loaded.isDirty)
+                return Reject(game, step, guid, "Save the target scene first.");
+
+            Scene preview = default;
+            try
+            {
+                preview = EditorSceneManager.OpenPreviewScene(info.Path);
+                var entries = Entries(preview);
+                if (entries.Length != 1 || entries[0].SceneId != target.SceneId || !ValidEntry(entries[0]))
+                    return Reject(game, step, guid, "Repair the target Scene Entry and gameplay bindings.");
+                ObjectAuthoring.GetGameplayRoot(preview, target.SceneId);
+                AdventureSceneContent.GetStagedCamera(entries[0]);
+            }
+            catch (Exception ex)
+            {
+                return Reject(game, step, guid, ex.Message);
+            }
+            finally
+            {
+                if (preview.IsValid())
+                    EditorSceneManager.ClosePreviewScene(preview);
+            }
+
+            if (game.EntrySceneId == target.SceneId)
+                return new(CommandStatus.Success, target, revision);
+            if (AssetDatabase.GUIDToAssetPath(guid) != info.Path || !TryReadMap(game, out var current, out error) ||
+                current.Find(guid)?.SceneId != target.SceneId)
+                return Reject(game, step, guid, "The registration changed. Refresh and try again.");
+            return SaveRegistration(game, target, step, () => game.SetEntry(target.SceneId), save);
+        }
+
         public static CommandResult<SceneRegistration> Unregister(GameConfig game, SceneId id)
         {
             const string step = "Unregister Scene";
@@ -43,8 +90,108 @@ namespace DA2.AdventureFramework.Editor
             if (registration == null || id == game.EntrySceneId)
                 return Reject(game, step, id.ToString(), "Choose a registered scene that is separate from the game's entry scene.");
 
-            // Inbound LoadScene rules become an additional guard when the rule store is implemented in T020.
+            if (SceneCatalog.Resolve(registration.UnityGuid, "Assets").Status == SceneStatus.Missing &&
+                !SceneImpact.IsMissing(registration.UnityGuid))
+                return Reject(game, step, registration.UnityGuid, "Resolve the conflicting asset before unregistering.");
+            if (SceneImpact.IsMissing(registration.UnityGuid))
+            {
+                try
+                {
+                    var impact = SceneImpact.MissingRegistration(game, registration.UnityGuid);
+                    if (impact.Blockers.Length != 0 || impact.DirtySources.Length != 0)
+                        return Reject(game, step, registration.UnityGuid, "Resolve references or save dirty sources first. " +
+                            string.Join("\n", impact.Blockers));
+                }
+                catch (Exception ex)
+                {
+                    return Reject(game, step, registration.UnityGuid, ex.Message);
+                }
+            }
             return SaveRegistration(game, registration, step, () => game.RemoveScene(registration));
+        }
+
+        internal static CommandResult<SceneRegistration> Clean(CanvasWorkspace canvas, SceneImpact preview,
+            Func<SceneImpact, bool> confirm, Action<UnityEngine.Object> save = null)
+        {
+            const string step = "Clean Missing Record";
+            var game = canvas ? canvas.Game : null;
+            string guid = preview?.Guid;
+            var affected = new List<UnityEngine.Object>();
+            int undoGroup = -1;
+            try
+            {
+                if (!canvas || preview == null || !preview.Missing || !SceneImpact.IsMissing(guid) ||
+                    canvas.Find(guid) == null || canvas.Find(guid).Status != SceneStatus.Missing ||
+                    canvas.SchemaVersion != CanvasWorkspace.CurrentSchemaVersion || !SceneAssetCommands.CanEdit)
+                    return Reject(game, step, guid, "Refresh and choose a verified missing scene in the current workspace schema.");
+                if (preview.Blockers.Length != 0)
+                    return Reject(game, step, guid, string.Join("\n", preview.Blockers));
+                if (!confirm(preview))
+                    return new(CommandStatus.Cancelled, revision: revision, step: step);
+                preview.Verify(canvas);
+                if (preview.Registration != null) affected.Add(game);
+                affected.Add(canvas);
+                foreach (var asset in affected)
+                {
+                    var path = AssetDatabase.GetAssetPath(asset);
+                    if (!path.StartsWith("Assets/", StringComparison.Ordinal) || !File.Exists(path) ||
+                        new FileInfo(path).IsReadOnly || !AssetDatabase.IsOpenForEdit(asset))
+                        return Reject(game, step, guid, "Check out the asset and try again: " + path);
+                }
+
+                BeginUndo(step, out undoGroup);
+                Undo.RegisterCompleteObjectUndo(affected.ToArray(), step);
+                if (preview.Registration != null)
+                {
+                    var registration = new SceneRegistrationMap(game.Scenes).Find(guid);
+                    if (registration?.SceneId != preview.Registration.SceneId || registration.SceneId == game.EntrySceneId)
+                        throw new InvalidOperationException("Scene registration changed. Refresh.");
+                    game.RemoveScene(registration);
+                }
+                canvas.RemoveMissing(guid);
+                var warnings = game ? GameValidator.Validate(game).Diagnostics
+                    .Where(d => d.Code.StartsWith("CONTENT_MIGRATION", StringComparison.Ordinal))
+                    .Select(d => d.Message).ToArray() : Array.Empty<string>();
+                foreach (var asset in affected)
+                {
+                    if (!SceneImpact.IsMissing(guid)) throw new InvalidOperationException("Scene restored during Clean.");
+                    EditorUtility.SetDirty(asset);
+                    if (save == null) AssetDatabase.SaveAssetIfDirty(asset);
+                    else save(asset);
+                    if (EditorUtility.IsDirty(asset))
+                        throw new IOException("Could not save " + AssetDatabase.GetAssetPath(asset));
+                }
+                if (!SceneImpact.IsMissing(guid) || canvas.Find(guid) != null ||
+                    game && game.Scenes.Any(scene => scene.UnityGuid == guid))
+                    throw new InvalidOperationException("Refresh the workspace and registrations.");
+                Undo.CollapseUndoOperations(undoGroup);
+                return new(CommandStatus.Success, preview.Registration, ++revision, step,
+                    changes: affected.Select(AssetDatabase.GetAssetPath).Concat(warnings));
+            }
+            catch (Exception ex)
+            {
+                if (undoGroup < 0) return Reject(game, step, guid, ex.Message);
+                var failed = new List<string>();
+                try { Undo.RevertAllDownToGroup(undoGroup); }
+                catch (Exception rollback)
+                {
+                    return Error(game, CommandStatus.PartialSuccess, step, guid, ex.Message + " Restore " +
+                        string.Join(", ", affected.Select(AssetDatabase.GetAssetPath)) + ": " + rollback.Message);
+                }
+                foreach (var asset in affected)
+                {
+                    try
+                    {
+                        EditorUtility.SetDirty(asset);
+                        AssetDatabase.SaveAssetIfDirty(asset);
+                        if (!EditorUtility.IsDirty(asset)) continue;
+                    }
+                    catch (Exception recovery) { failed.Add(recovery.Message); }
+                    failed.Add(AssetDatabase.GetAssetPath(asset));
+                }
+                return failed.Count == 0 ? Error(game, CommandStatus.Failed, step, guid, ex.Message + " Changes reverted.")
+                    : Error(game, CommandStatus.PartialSuccess, step, guid, ex.Message + " Restore and refresh " + string.Join(", ", failed));
+            }
         }
 
         public static CommandResult<SceneRegistration> Relink(GameConfig game, SceneId id, string replacementGuid,
@@ -260,7 +407,7 @@ namespace DA2.AdventureFramework.Editor
         }
 
         private static CommandResult<SceneRegistration> SaveRegistration(GameConfig game, SceneRegistration registration,
-            string step, Action change)
+            string step, Action change, Action<GameConfig> save = null)
         {
             BeginUndo(step, out int group);
             try
@@ -268,8 +415,9 @@ namespace DA2.AdventureFramework.Editor
                 Undo.RegisterCompleteObjectUndo(game, step);
                 change();
                 EditorUtility.SetDirty(game);
-                AssetDatabase.SaveAssetIfDirty(game);
-                if (EditorUtility.IsDirty(game))
+                if (save == null) AssetDatabase.SaveAssetIfDirty(game);
+                else save(game);
+                if (EditorUtility.IsDirty(game) || step == "Set as Entry" && game.EntrySceneId != registration.SceneId)
                     throw new InvalidOperationException("Unity did not save GameConfig.");
                 Undo.CollapseUndoOperations(group);
                 return new(CommandStatus.Success, registration, ++revision,

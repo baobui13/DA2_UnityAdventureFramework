@@ -41,10 +41,289 @@ namespace DA2.AdventureFramework.Editor.Tests
                 if (scene.path.StartsWith(folder + "/", StringComparison.Ordinal))
                     EditorSceneManager.CloseScene(scene, true);
             }
+            foreach (var path in AssetDatabase.FindAssets("t:GameConfig t:CanvasWorkspace", new[] { folder }))
+            {
+                var value = AssetDatabase.LoadMainAssetAtPath(AssetDatabase.GUIDToAssetPath(path));
+                if (value) Undo.ClearUndo(value);
+            }
             if (game)
                 Undo.ClearUndo(game);
             if (!string.IsNullOrEmpty(folder))
                 AssetDatabase.DeleteAsset(folder);
+        }
+
+        private static CanvasWorkspace CreateSceneWorkspace(string path)
+        {
+            var config = KitchenGardenFixture.Create(path, sceneManagement: true);
+            var canvas = ScriptableObject.CreateInstance<CanvasWorkspace>();
+            AssetDatabase.CreateAsset(canvas, path + "/SceneWorkspace.asset");
+            canvas.Initialize(config, path);
+            canvas.Reconcile(path);
+            return canvas;
+        }
+
+        [Test]
+        public void RelinkTransfersOwnershipAndCleanOnlyRemovesTheOldNode()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Relink")));
+            var config = canvas.Game;
+            var target = config.Scenes.Last();
+            string guid = target.UnityGuid;
+            string original = AssetDatabase.GUIDToAssetPath(guid);
+            string replacement = canvas.Folder + "/Relinked.unity";
+            Assert.That(AssetDatabase.CopyAsset(original, replacement), Is.True);
+            string next = AssetDatabase.AssetPathToGUID(replacement);
+            canvas.RecordSceneIdentities(ReferenceChangePlan.Scan(canvas));
+            Assert.That(canvas.Find(guid).IdentitiesVerified, Is.True);
+            Assert.That(AssetDatabase.DeleteAsset(original), Is.True);
+            canvas.Reconcile(canvas.Folder);
+            var before = SceneImpact.Read(canvas, guid);
+            Assert.That(before.Blockers, Is.Not.Empty);
+            var result = GameplaySceneCommands.Relink(config, target.SceneId, next, (_, _) => true);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
+            var after = SceneImpact.Read(canvas, guid);
+            Assert.That(after.Blockers, Is.Empty);
+            var clean = GameplaySceneCommands.Clean(canvas, after, _ => true);
+            Assert.That(clean.Status, Is.EqualTo(CommandStatus.Success), clean.Diagnostic?.Message);
+            Assert.That(config.Scenes.Single(scene => scene.SceneId == target.SceneId).UnityGuid, Is.EqualTo(next));
+            Assert.That(canvas.Find(guid), Is.Null);
+            Assert.That(AssetDatabase.LoadAssetAtPath<SceneAsset>(replacement), Is.Not.Null);
+        }
+
+        [Test]
+        public void LegacyMissingSceneBlocksEachRemainingReferenceUntilRepaired()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Legacy")));
+            var config = canvas.Game;
+            var target = config.Scenes.Last();
+            string guid = target.UnityGuid;
+            Assert.That(AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(guid)), Is.True);
+            canvas.Reconcile(canvas.Folder);
+            void Trim(UnityEngine.Object asset, string field, int count)
+            {
+                using var data = new SerializedObject(asset);
+                data.FindProperty(field).arraySize = count;
+                data.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssetIfDirty(asset);
+            }
+            var old = SceneImpact.Read(canvas, guid);
+            Assert.That(old.Verified, Is.False);
+            Assert.That(old.Blockers.Any(value => value.Contains("SetObjectState")), Is.True);
+            Assert.That(old.Blockers.Any(value => value.Contains("LoadScene")), Is.True);
+            Trim(AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(canvas.Folder + "/DoorEast.asset"), "triggerBindings", 0);
+            var door = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(canvas.Folder + "/BackDoor.asset");
+            Trim(door, "triggerBindings.Array.data[0].rules.Array.data[0].actions", 1);
+            Assert.That(SceneImpact.Read(canvas, guid).Blockers.Length, Is.EqualTo(2));
+            Trim(config.ContentConfig.Audio, "profiles", 1);
+            Assert.That(SceneImpact.Read(canvas, guid).Blockers.Single(), Does.Contain("SetObjectState"));
+            Assert.That(GameplaySceneCommands.Unregister(config, target.SceneId).Status, Is.EqualTo(CommandStatus.Rejected));
+            Trim(door, "triggerBindings", 0);
+            config.SetEntry(target.SceneId);
+            Assert.That(SceneImpact.Read(canvas, guid).Blockers.Single(), Does.Contain("Entry"));
+            config.SetEntry(config.Scenes.First().SceneId);
+            Assert.That(SceneImpact.Read(canvas, guid).Blockers, Is.Empty);
+        }
+
+        [Test]
+        public void TrashChecksFreshRuleAndGameAndKeepsNodeOnFailure()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Review")));
+            var target = canvas.Game.Scenes.Last();
+            var id = target.UnityGuid;
+            var plan = SceneImpact.Read(canvas, id);
+            string before = EditorJsonUtility.ToJson(canvas);
+            Assert.That(plan.Trash(canvas, _ => false).Status, Is.EqualTo(CommandStatus.Cancelled));
+            var failure = plan.Trash(canvas, _ => true, _ => false);
+            Assert.That(failure.Status, Is.EqualTo(CommandStatus.Failed), failure.Diagnostic?.Message);
+            Assert.That(failure.Diagnostic.Message, Does.Contain("trash"));
+            Assert.That(EditorJsonUtility.ToJson(canvas), Is.EqualTo(before));
+            var rules = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(canvas.Folder + "/BackDoor.asset");
+            using (var data = new SerializedObject(rules))
+            {
+                data.FindProperty("triggerBindings").GetArrayElementAtIndex(0).FindPropertyRelative("rules")
+                    .GetArrayElementAtIndex(0).FindPropertyRelative("enabled").boolValue = false;
+                data.ApplyModifiedPropertiesWithoutUndo();
+            }
+            AssetDatabase.SaveAssetIfDirty(rules);
+            Assert.That(plan.Trash(canvas, _ => true).Status, Is.Not.EqualTo(CommandStatus.Success));
+            Assert.That(AssetDatabase.GUIDToAssetPath(id), Is.EqualTo(plan.Path));
+            plan = SceneImpact.Read(canvas, id);
+            canvas.Initialize(game, scope);
+            Assert.That(plan.Trash(canvas, _ => true).Status, Is.Not.EqualTo(CommandStatus.Success));
+            Assert.That(AssetDatabase.GUIDToAssetPath(id), Is.EqualTo(plan.Path));
+        }
+
+        [Test]
+        public void TrashAndRestoreKeepVerifiedIdentitiesAndNode()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Restore")));
+            var target = canvas.Game.Scenes.Last();
+            var guid = target.UnityGuid;
+            var plan = SceneImpact.Read(canvas, guid);
+            var path = plan.Path;
+            var assetBytes = System.IO.File.ReadAllBytes(path);
+            var meta = System.IO.File.ReadAllBytes(path + ".meta");
+            var node = canvas.Find(guid).NodeId;
+            var before = EditorJsonUtility.ToJson(canvas.Game);
+            var result = plan.Trash(canvas, _ => true);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
+            Assert.That(canvas.Find(guid).Status, Is.EqualTo(SceneStatus.Missing));
+            Assert.That(canvas.Find(guid).LastObjectIds, Is.EquivalentTo(plan.Objects));
+            var missing = SceneImpact.Read(canvas, guid);
+            Assert.That(missing.Verified, Is.True);
+            Assert.That(missing.Blockers.Length, Is.GreaterThanOrEqualTo(4));
+            Assert.That(GameplaySceneCommands.Unregister(canvas.Game, target.SceneId).Status, Is.EqualTo(CommandStatus.Rejected));
+            System.IO.File.WriteAllBytes(path, assetBytes);
+            System.IO.File.WriteAllBytes(path + ".meta", meta);
+            AssetDatabase.ImportAsset(path, ImportAssetOptions.ForceSynchronousImport);
+            canvas.Reconcile(canvas.Folder);
+            Assert.That(canvas.Find(guid).NodeId, Is.EqualTo(node));
+            Assert.That(canvas.Find(guid).Status, Is.EqualTo(SceneStatus.Available));
+            Assert.That(EditorJsonUtility.ToJson(canvas.Game), Is.EqualTo(before));
+            Assert.That(GameplaySceneCommands.Clean(canvas, missing, _ => true).Status, Is.EqualTo(CommandStatus.Rejected));
+        }
+
+        [Test]
+        public void EntryCanLeaveMissingSceneAndOnlyEntryFieldChanges()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Entry")));
+            var config = canvas.Game;
+            var previous = config.EntrySceneId;
+            var target = config.Scenes.Last();
+            Assert.That(AssetDatabase.DeleteAsset(AssetDatabase.GUIDToAssetPath(config.Scenes.First().UnityGuid)), Is.True);
+            var before = EditorJsonUtility.ToJson(config);
+            var result = GameplaySceneCommands.SetEntry(config, target.UnityGuid);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
+            var expected = before.Replace("\"entrySceneId\":{\"value\":\"" + previous + "\"}",
+                "\"entrySceneId\":{\"value\":\"" + target.SceneId + "\"}");
+            Assert.That(EditorJsonUtility.ToJson(config), Is.EqualTo(expected));
+            Assert.That(config.Scenes.First().SceneId, Is.EqualTo(previous));
+            Assert.That(config.EntrySceneId, Is.EqualTo(target.SceneId));
+            Undo.PerformUndo();
+            Assert.That(EditorJsonUtility.ToJson(config), Is.EqualTo(before));
+            Undo.PerformRedo();
+            Assert.That(config.EntrySceneId, Is.EqualTo(target.SceneId));
+            EditorUtility.SetDirty(config);
+            AssetDatabase.SaveAssetIfDirty(config);
+            Assert.That(System.IO.File.ReadAllText(AssetDatabase.GetAssetPath(config)), Does.Contain("entrySceneId:"));
+            Assert.That(AssetDatabase.LoadAssetAtPath<GameConfig>(AssetDatabase.GetAssetPath(config)).EntrySceneId,
+                Is.EqualTo(target.SceneId));
+        }
+
+        [Test]
+        public void ClosedScenesReportBothRulesAndAudioWithoutOpeningScenes()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Impact")));
+            var target = canvas.Game.Scenes.Last();
+            canvas.SetHidden(canvas.Game.Scenes.First().UnityGuid, true);
+            var sameName = SceneImpact.Read(canvas, garden);
+            Assert.That(sameName.References, Is.Empty);
+            Assert.That(sameName.Registration, Is.Null);
+            var snapshot = EditorJsonUtility.ToJson(canvas);
+            Assert.Throws<OperationCanceledException>(() => SceneImpact.Read(canvas, target.UnityGuid, () => true));
+            var impact = SceneImpact.Read(canvas, target.UnityGuid);
+            var loads = impact.References.Where(row => row.Location.Field == "action.args.scene.value").ToArray();
+            Assert.That(loads.Length, Is.EqualTo(2));
+            Assert.That(loads.Select(row => row.Context.Disabled), Is.EquivalentTo(new[] { true, false }));
+            Assert.That(loads.All(row => !string.IsNullOrEmpty(row.Location.RuleId) &&
+                !string.IsNullOrEmpty(row.Location.MemberId) && row.Context.SceneGuid == canvas.Game.Scenes[0].UnityGuid), Is.True);
+            Assert.That(impact.References.Count(row => row.Location.Field.StartsWith("profiles.")), Is.EqualTo(1));
+            Assert.That(impact.Links, Is.Empty);
+            Assert.That(impact.Objects.Length, Is.EqualTo(2));
+            Assert.That(impact.Profiles.Single(), Does.Contain("gardenAmbience"));
+            Assert.That(loads.Any(row => row.Context.Hierarchy.Contains("DoorWest")), Is.True);
+            Assert.That(loads.Any(row => row.Context.Hierarchy.Contains("DoorEast")), Is.True);
+            Assert.That(EditorJsonUtility.ToJson(canvas), Is.EqualTo(snapshot));
+            impact.Verify(canvas);
+            canvas.ConnectPresentation(canvas.Find(target.UnityGuid), canvas.Find(canvas.Game.Scenes[0].UnityGuid));
+            Assert.Throws<InvalidOperationException>(() => impact.Verify(canvas));
+        }
+
+        [Test]
+        public void SceneManagementFixtureHasNoDrawnLinksAndUsesClosedScenes()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Fixture")));
+            var config = canvas.Game;
+            var before = EditorJsonUtility.ToJson(config);
+            Assert.That(config.Scenes.Count, Is.EqualTo(2));
+            Assert.That(canvas.PresentationEdges, Is.Empty);
+            Assert.That(config.ContentConfig.Audio.Profiles.Count, Is.EqualTo(2));
+            foreach (var scene in config.Scenes)
+                Assert.That(SceneManager.GetSceneByPath(AssetDatabase.GUIDToAssetPath(scene.UnityGuid)).isLoaded, Is.False);
+            Assert.That(EditorJsonUtility.ToJson(config), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void EntryRejectsUnsavedInvalidDuplicateAndFailedWrites()
+        {
+            Assert.That(GameplaySceneCommands.SetEntry(game, kitchen).Status, Is.EqualTo(CommandStatus.Rejected));
+            var target = GameplaySceneCommands.Register(game, garden).Value;
+            var scene = Open(garden);
+            var root = ObjectFactory.CreateGameObject(scene, HideFlags.None, "Gameplay");
+            var camera = ObjectFactory.CreateGameObject(scene, HideFlags.None, "Camera", typeof(Camera), typeof(AudioListener));
+            Assert.That(GameplaySceneCommands.Setup(game, garden, root).Status, Is.EqualTo(CommandStatus.Success));
+            void Rejected()
+            {
+                Assert.That(GameplaySceneCommands.SetEntry(game, garden).Status, Is.EqualTo(CommandStatus.Rejected));
+                Assert.That(game.EntrySceneId.IsValid, Is.False);
+            }
+            Rejected();
+            root.SetActive(true);
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            Rejected();
+            root.SetActive(false);
+            camera.GetComponent<Camera>().enabled = false;
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            Rejected();
+            camera.GetComponent<Camera>().enabled = true;
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            game.AddScene(target);
+            Rejected();
+            game.RemoveScene(target);
+            string before = EditorJsonUtility.ToJson(game);
+            var failure = GameplaySceneCommands.SetEntry(game, garden, _ => throw new System.IO.IOException("Write failed"));
+            Assert.That(failure.Status, Is.EqualTo(CommandStatus.Failed), failure.Diagnostic?.Message);
+            Assert.That(EditorJsonUtility.ToJson(game), Is.EqualTo(before));
+        }
+
+        [Test]
+        public void DirtySceneAndDirtyRuleBlockTrashUntilSavedAndRescanned()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Dirty")));
+            var guid = canvas.Game.Scenes.Last().UnityGuid;
+            var scene = Open(guid);
+            EditorSceneManager.MarkSceneDirty(scene);
+            var dirty = SceneImpact.Read(canvas, guid);
+            Assert.That(dirty.DirtySources, Does.Contain(scene.path));
+            Assert.That(dirty.Trash(canvas, _ => true).Status, Is.Not.EqualTo(CommandStatus.Success));
+            Assert.That(scene.isDirty, Is.True);
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            var rules = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(canvas.Folder + "/BackDoor.asset");
+            EditorUtility.SetDirty(rules);
+            Assert.That(SceneImpact.Read(canvas, guid).DirtySources, Does.Contain(AssetDatabase.GetAssetPath(rules)));
+            AssetDatabase.SaveAssetIfDirty(rules);
+            var saved = SceneImpact.Read(canvas, guid);
+            var result = saved.Trash(canvas, _ => true);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
+        }
+
+        [Test]
+        public void SetEntryRequiresSavedGameplayBindingsAndPreservesRegistration()
+        {
+            var registration = GameplaySceneCommands.Register(game, garden).Value;
+            Assert.That(GameplaySceneCommands.SetEntry(game, garden).Status, Is.EqualTo(CommandStatus.Rejected));
+            var scene = Open(garden);
+            var root = ObjectFactory.CreateGameObject(scene, HideFlags.None, "Gameplay");
+            ObjectFactory.CreateGameObject(scene, HideFlags.None, "Camera", typeof(Camera), typeof(AudioListener));
+            Assert.That(GameplaySceneCommands.Setup(game, garden, root).Status, Is.EqualTo(CommandStatus.Success));
+            Assert.That(EditorSceneManager.SaveScene(scene), Is.True);
+            var result = GameplaySceneCommands.SetEntry(game, garden);
+            Assert.That(result.Status, Is.EqualTo(CommandStatus.Success), result.Diagnostic?.Message);
+            Assert.That(GameplaySceneCommands.SetEntry(game, garden).Revision, Is.EqualTo(result.Revision));
+            Assert.That(game.EntrySceneId, Is.EqualTo(registration.SceneId));
+            Assert.That(game.Scenes.Count, Is.EqualTo(1));
+            Undo.PerformUndo();
+            Assert.That(game.EntrySceneId.IsValid, Is.False);
         }
 
         [Test]

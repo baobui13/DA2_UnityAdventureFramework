@@ -41,6 +41,7 @@ namespace DA2.AdventureFramework.Editor
     {
         internal string SceneGuid, OwnerId, Hierarchy, AssetPath;
         internal int RuleOrdinal, StepOrdinal;
+        internal bool Disabled;
         internal string MemberSnapshot;
     }
 
@@ -192,6 +193,7 @@ namespace DA2.AdventureFramework.Editor
                         foreach (var rule in trigger.Rules)
                         {
                             context.RuleOrdinal++;
+                            context.Disabled = !rule.Enabled;
                             loc.RuleId = rule.RuleId;
                             Members(loc, context, rule.Conditions, rule.Actions);
                         }

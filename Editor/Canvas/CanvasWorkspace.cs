@@ -196,6 +196,55 @@ namespace DA2.AdventureFramework.Editor
                 Save();
         }
 
+        internal void RecordSceneIdentities(UsageIndex index)
+        {
+            if (!gameRef || !index.Complete || !index.Matches(this) || schemaVersion != CurrentSchemaVersion ||
+                index.Sources.Any(source => source.Dirty || source.DirtyRules.Count != 0)) return;
+            var definitions = index.Rows.Where(row => row.Role == UsageRole.Definition &&
+                row.Key.Kind == ReferenceKind.Object).ToArray();
+            if (definitions.Any(row => row.Error != null) || definitions.GroupBy(row => row.Key).Any(group => group.Count() > 1))
+                return;
+            var byScene = definitions.ToLookup(row => row.Context.SceneGuid, row => row.Key.Id);
+            bool changed = false;
+            foreach (var registration in gameRef.Scenes)
+            {
+                var node = Find(registration.UnityGuid);
+                if (node == null || node.Status == SceneStatus.Missing) continue;
+                var objects = byScene[registration.UnityGuid].OrderBy(id => id, StringComparer.Ordinal).ToArray();
+                string id = registration.SceneId.ToString();
+                if (node.MatchesGame(gameRef) && node.IdentitiesVerified && node.LastSceneId == id &&
+                    node.LastObjectIds.SequenceEqual(objects)) continue;
+                node.Remember(gameRef, id, objects);
+                changed = true;
+            }
+            if (changed) Save();
+        }
+
+        internal HashSet<string> SceneNodeIds(string guid)
+        {
+            var ids = objectLayouts.Where(layout => layout.SceneGuid == guid).Select(layout => layout.NodeId).ToHashSet();
+            if (Find(guid) is SceneNode node) ids.Add(node.NodeId);
+            return ids;
+        }
+
+        internal void RemoveMissing(string guid)
+        {
+            CheckSchema();
+            if (Find(guid) == null || !SceneImpact.IsMissing(guid))
+                throw new InvalidOperationException("Refresh the missing scene record before cleaning.");
+            var ids = SceneNodeIds(guid);
+            if (nodes.Count(n => n.SceneGuid == guid) != 1 ||
+                nodes.Any(n => n.SceneGuid != guid && ids.Contains(n.NodeId)) ||
+                objectLayouts.Any(n => n.SceneGuid != guid && ids.Contains(n.NodeId)))
+                throw new InvalidOperationException("Repair duplicate Canvas identities before cleaning.");
+            nodes.RemoveAll(node => node.SceneGuid == guid);
+            objectLayouts.RemoveAll(layout => layout.SceneGuid == guid);
+            annotations.RemoveAll(annotation => annotation.guid == guid);
+            hiddenSceneGuids.RemoveAll(key => key == guid);
+            lockedNodes.RemoveAll(ids.Contains);
+            presentationEdges.RemoveAll(edge => ids.Contains(edge.From.NodeId) || ids.Contains(edge.To.NodeId));
+        }
+
         internal bool IsHidden(string guid) => hiddenSceneGuids.Contains(guid);
 
         internal void SetHidden(string guid, bool hidden)
@@ -554,6 +603,25 @@ namespace DA2.AdventureFramework.Editor
         [SerializeField] private string sceneGuid;
         [SerializeField] private string assetPath;
         [SerializeField] private string fallbackTitle;
+        [SerializeField] private string verifiedGame;
+        [SerializeField] private string lastSceneId;
+        [SerializeField] private string[] lastObjectIds;
+        [SerializeField] private bool identitiesVerified;
+
+        internal string LastSceneId => lastSceneId;
+        internal bool IdentitiesVerified => identitiesVerified;
+        internal IReadOnlyList<string> LastObjectIds => lastObjectIds ?? Array.Empty<string>();
+
+        internal bool MatchesGame(GameConfig game) => game && verifiedGame == game.GameId.ToString();
+
+        internal void Remember(GameConfig game, string id, string[] objects)
+        {
+            verifiedGame = game.GameId.ToString();
+            lastSceneId = id;
+            lastObjectIds = objects.ToArray();
+            identitiesVerified = true;
+        }
+
         [SerializeField] private Rect layout;
         [SerializeField] private SceneStatus status;
         [SerializeField] private Vector2 expandedSize;

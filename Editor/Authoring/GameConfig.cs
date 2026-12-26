@@ -43,6 +43,8 @@ namespace DA2.AdventureFramework.Editor
         internal void AssignBootstrap(SceneAsset scene) => bootstrapScene = scene;
         internal void AssignContent(ContentConfig content) => contentConfig = content;
 
+        internal void SetEntry(SceneId id) => entrySceneId = id;
+
         internal void AssignInitialEntry(SceneRegistration registration)
         {
             AddScene(registration);

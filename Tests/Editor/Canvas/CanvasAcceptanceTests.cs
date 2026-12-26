@@ -183,6 +183,44 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
         }
 
         [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator SceneReviewNavigatesToDoorAndCancelPreservesGame()
+        {
+            RequireGraphics();
+            var previous = Selection.activeObject;
+            var game = KitchenGardenFixture.Create(folder, sceneManagement: true);
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            var target = game.Scenes.Last();
+            try
+            {
+                window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+                window.Bind(workspace, SceneCatalog.Reader);
+                window.ShowUtility();
+                for (int i = 0; i < 6; i++) yield return null;
+                var root = window.rootVisualElement;
+                var before = EditorJsonUtility.ToJson(game);
+                window.ReviewScene(target.UnityGuid, false);
+                Submit(root.Query<Button>().ToList().Single(button => button.text == "Cancel"));
+                Assert.That(EditorJsonUtility.ToJson(game), Is.EqualTo(before));
+                Assert.That(AssetDatabase.LoadAssetAtPath<SceneAsset>(folder + "/Garden.unity"), Is.Not.Null);
+                window.ReviewScene(target.UnityGuid, false);
+                var load = root.Query<Button>("scene-impact-row").ToList().Single(button =>
+                    button.text.Contains("DoorWest") && button.text.Contains("LoadScene"));
+                Submit(load);
+                for (int i = 0; i < 6; i++) yield return null;
+                Assert.That(UnityEngine.SceneManagement.SceneManager.GetSceneByPath(folder + "/Kitchen.unity").isLoaded, Is.True);
+                Assert.That(EditorJsonUtility.ToJson(game), Is.EqualTo(before));
+            }
+            finally
+            {
+                Selection.activeObject = previous;
+                var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(folder + "/Kitchen.unity");
+                if (scene.isLoaded) UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+                Undo.ClearUndo(game);
+            }
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
         public IEnumerator ResourceDiagramsPreserveCanvasAndRevealEveryUse()
         {
             RequireGraphics();

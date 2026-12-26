@@ -155,7 +155,7 @@ namespace DA2.AdventureFramework.Editor
 
         public static CommandResult<string> Trash(string guid, Func<SceneInfo, bool> confirm,
             Func<Scene, DirtySceneChoice> chooseDirty = null, Func<Scene, bool> save = null,
-            Action afterTrash = null)
+            Action afterTrash = null, Action beforeTrash = null, Func<string, bool> moveToTrash = null)
         {
             const string step = "Trash";
             if (!TryResolve(guid, out var info))
@@ -175,7 +175,7 @@ namespace DA2.AdventureFramework.Editor
                 if (SceneCatalog.IsLoadedScene(scene) && SceneManager.loadedSceneCount <= 1)
                     return Rejected(guid, step, "Open another scene before deleting the last loaded scene.");
 
-                var pending = ResolveDirty(info, step, true, chooseDirty, save);
+                var pending = ResolveDirty(info, step, beforeTrash == null, chooseDirty, save);
                 if (pending != null)
                     return pending;
                 if (!TryResolve(guid, out current) || current.Path != info.Path)
@@ -194,7 +194,11 @@ namespace DA2.AdventureFramework.Editor
                 if (!TryResolve(guid, out current) || current.Path != info.Path)
                     throw new InvalidOperationException("The scene changed while closing. Refresh and try again.");
 
-                trashed = AssetDatabase.MoveAssetToTrash(current.Path);
+                beforeTrash?.Invoke();
+                if (!TryResolve(guid, out current) || current.Path != info.Path ||
+                    SceneCatalog.IsLoadedScene(SceneManager.GetSceneByPath(info.Path)))
+                    throw new InvalidOperationException("The scene was reopened or moved. Scan again.");
+                trashed = moveToTrash == null ? AssetDatabase.MoveAssetToTrash(current.Path) : moveToTrash(current.Path);
                 if (!trashed)
                     throw new InvalidOperationException($"Unity could not move {info.Path} to the trash.");
 
@@ -206,7 +210,8 @@ namespace DA2.AdventureFramework.Editor
             catch (Exception ex)
             {
                 if (trashed)
-                    return Failure(info.UnityGuid, "Refresh after Trash", ex.Message, info.Path);
+                    return Failure(info.UnityGuid, "Refresh after Trash", ex.Message + (beforeTrash == null ? "" :
+                        " Refresh the Canvas or restore the scene and its original .meta."), info.Path);
                 if (closed && OpenAdditive(guid, wasActive).Status != CommandStatus.Success)
                     return Failure(info.UnityGuid, "Restore scene after Trash failure", ex.Message, info.Path);
                 return Failure(info.UnityGuid, step, ex.Message);

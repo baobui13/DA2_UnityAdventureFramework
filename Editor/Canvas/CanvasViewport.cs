@@ -628,7 +628,11 @@ namespace DA2.AdventureFramework.Editor
             card.Minimum = layout.Minimum;
             if (!card.Display.Equals(layout.Bounds))
                 ApplyLayout(card, layout.Bounds);
-            card.Title.text = (Workspace && Workspace.IsLocked(node.NodeId) ? "[L] " : "") + node.Title;
+            bool entry = Workspace && Workspace.Game && node is SceneNode registered &&
+                Workspace.Game.Scenes.Any(scene => scene != null && scene.UnityGuid == registered.SceneGuid &&
+                    scene.SceneId == Workspace.Game.EntrySceneId);
+            card.Title.text = (Workspace && Workspace.IsLocked(node.NodeId) ? "[L] " : "") +
+                (entry ? "[Entry] " : "") + node.Title;
             card.Summary = null;
             if (node is SceneNode or ObjectGraphNode) Summaries.TryGetValue(node.ViewKey, out card.Summary);
             var row = card.Summary;

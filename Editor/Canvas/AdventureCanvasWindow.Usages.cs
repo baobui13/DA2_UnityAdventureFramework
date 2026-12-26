@@ -71,6 +71,7 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
             Usages.Tick(Usages.Generation);
+            if (Usages.Complete) workspace.RecordSceneIdentities(Usages);
             if (!Usages.Running && !viewport.IsGesturing) RenderNodes();
             if (showUsages) RenderUsages();
             else if (inspector.Q("edge-filter") != null) DrawInspector();

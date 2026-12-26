@@ -14,6 +14,10 @@ namespace DA2.AdventureFramework.Editor
         internal sealed class Source
         {
             internal string Path, Error;
+            internal bool Dirty;
+            internal string Snapshot;
+            internal readonly Dictionary<string, string> RuleSources = new();
+            internal readonly HashSet<string> DirtyRules = new();
             internal bool Scene, Live;
             internal readonly Dictionary<string, ObjectStateDefinition> Objects = new(StringComparer.OrdinalIgnoreCase);
             internal Freshness State;
@@ -71,7 +75,7 @@ namespace DA2.AdventureFramework.Editor
 
         internal void Invalidate() => Cancel();
 
-        internal void Begin(GameConfig target, string workspaceId)
+        internal void Begin(GameConfig target, string workspaceId, string missingGuid = null)
         {
             Cancel();
             var old = new Dictionary<string, Source>(sources);
@@ -102,6 +106,8 @@ namespace DA2.AdventureFramework.Editor
                 if (sources.ContainsKey(key)) return;
                 var source = Register(key, AssetDatabase.GetAssetPath(value));
                 source.Live = true;
+                source.Dirty = EditorUtility.IsDirty(value);
+                source.Snapshot = EditorJsonUtility.ToJson(value);
                 Read(source, Generation, reader => reader.Read(value));
             }
 
@@ -114,11 +120,18 @@ namespace DA2.AdventureFramework.Editor
             {
                 Asset(content.StateDefinitions, "State definitions");
                 if (content.Audio) Asset(content.Audio, "Audio");
+                else
+                {
+                    using var serialized = new SerializedObject(content);
+                    if (serialized.FindProperty("audio").objectReferenceInstanceIDValue != 0)
+                        Asset(null, "Audio");
+                }
                 int i = 0;
                 foreach (var dialogue in content.Dialogues) Asset(dialogue, "Dialogue " + ++i);
             }
             int step = 0;
-            foreach (var migration in target.MigrationRefs) Asset(migration?.Migration, "Migration " + ++step);
+            foreach (var migration in target.MigrationRefs)
+                Asset(migration?.Migration as ContentMigration, "Migration " + ++step);
             foreach (var registration in target.Scenes)
             {
                 var guid = registration?.UnityGuid;
@@ -129,7 +142,14 @@ namespace DA2.AdventureFramework.Editor
                     continue;
                 }
                 Register(guid, AssetDatabase.GUIDToAssetPath(guid), true);
-                pending.Enqueue(registration);
+                if (guid == missingGuid && SceneImpact.IsMissing(guid))
+                {
+                    sources[guid].Path = null;
+                    sources[guid].Rows = Array.Empty<UsageRow>();
+                    sources[guid].State = Freshness.Current;
+                }
+                else
+                    pending.Enqueue(registration);
             }
         }
 
@@ -172,6 +192,7 @@ namespace DA2.AdventureFramework.Editor
                 Inspections++;
                 SavedSceneScanner.Inspect(source.Path, false, scene =>
                 {
+                    source.Dirty = source.Live && scene.isDirty;
                     var gameplay = ObjectAuthoring.GetGameplayRoot(scene, registration.SceneId);
                     var visuals = gameplay.GetComponentsInChildren<ObjectStateBinding>(true);
                     foreach (var item in gameplay.GetComponentsInChildren<AdventureObjectIdentity>(true))
@@ -185,6 +206,18 @@ namespace DA2.AdventureFramework.Editor
                     foreach (var root in scene.GetRootGameObjects())
                     foreach (var component in root.GetComponentsInChildren<Component>(true))
                     {
+                        if (component is ObjectBinding owner && owner.RuleSet)
+                        {
+                            string rulePath = AssetDatabase.GetAssetPath(owner.RuleSet);
+                            if (EditorUtility.IsDirty(owner.RuleSet)) source.DirtyRules.Add(rulePath);
+                            source.RuleSources.TryAdd(rulePath, EditorJsonUtility.ToJson(owner.RuleSet));
+                        }
+                        if (component is ObjectBinding binding && !binding.RuleSet)
+                        {
+                            using var serialized = new SerializedObject(binding);
+                            if (serialized.FindProperty("ruleSet").objectReferenceInstanceIDValue != 0)
+                                throw new InvalidOperationException("Missing rule set in " + component.name);
+                        }
                         if (!component) throw new InvalidOperationException("Missing script in " + root.name);
                         if (component is not (AdventureSceneEntry or AdventureObjectIdentity or ObjectBinding
                             or ObjectStateBinding or AnimationBinding)) continue;

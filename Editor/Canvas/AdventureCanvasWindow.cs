@@ -837,7 +837,14 @@ namespace DA2.AdventureFramework.Editor
                     RefreshObjects();
                 }));
             }
-            hiddenMenu.SetEnabled(workspace.HiddenSceneGuids.Count != 0 && !EditorApplication.isPlayingOrWillChangePlaymode);
+            var missing = workspace.Nodes.Where(node => node.Status == SceneStatus.Missing).ToArray();
+            foreach (var record in missing)
+            {
+                var guid = record.SceneGuid;
+                hiddenMenu.menu.AppendAction($"Missing/{record.Title} ({guid})/Clean Missing Record", _ =>
+                    Run(() => ReviewScene(guid, true)));
+            }
+            hiddenMenu.SetEnabled((missing.Length > 0 || workspace.HiddenSceneGuids.Count != 0) && !EditorApplication.isPlayingOrWillChangePlaymode);
         }
 
         private ObjectGraphNode FindObjectNode(string key)
@@ -1501,7 +1508,10 @@ namespace DA2.AdventureFramework.Editor
             inspector.Add(path);
             inspector.Add(new Label(CanvasViewport.StatusText(node.Status)));
             if (node.Status == SceneStatus.Missing)
+            {
                 inspector.Add(new Label("Restore the scene with its original .meta file or relink its registration."));
+                inspector.Add(new Button(() => Run(() => ReviewScene(node.SceneGuid, true))) { text = "Clean Missing Record" });
+            }
 
             var name = new TextField("Name") { value = node.Title };
             sceneNameField = name;
@@ -1598,6 +1608,14 @@ namespace DA2.AdventureFramework.Editor
             }
 
             inspector.Add(new Label(registration.DisplayName + " · Registered Scene"));
+            if (registration.SceneId == game.EntrySceneId)
+                inspector.Add(new Label("Entry Scene"));
+            else if (node.Status == SceneStatus.Available)
+                inspector.Add(new Button(() => Run(() => ChangeEntry(node.SceneGuid))) { text = "Set as Entry" });
+            var profile = UnityEditor.Build.Profile.BuildProfile.GetActiveBuildProfile();
+            if (node.Status == SceneStatus.Available && !GameValidator.EffectiveScenes(profile).Contains(node.AssetPath))
+                inspector.Add(new HelpBox("Not included in " + (profile ? profile.name : "global Build Settings") +
+                    ". Check the build scene list.", HelpBoxMessageType.Warning));
             var unregister = new Button(() => Run(() => ShowSceneResult(
                 GameplaySceneCommands.Unregister(game, registration.SceneId)))) { text = "Unregister Scene" };
             unregister.SetEnabled(registration.SceneId != game.EntrySceneId);
@@ -1649,7 +1667,11 @@ namespace DA2.AdventureFramework.Editor
 
             sceneCommandDiagnostic = result.Diagnostic;
             if (result.Status is CommandStatus.Success or CommandStatus.PartialSuccess)
+            {
+                Usages.Invalidate();
+                MarkOutdated();
                 RefreshProjection(placedGuid, placement);
+            }
             else if (result.Diagnostic != null)
                 message.text = result.Diagnostic.Message;
         }
@@ -1728,6 +1750,8 @@ namespace DA2.AdventureFramework.Editor
                 ? DropdownMenuAction.Status.Normal
                 : DropdownMenuAction.Status.Disabled;
 
+            if (workspace.Game && workspace.Game.Scenes.Any(r => r?.UnityGuid == node.SceneGuid))
+                menu.AppendAction("Set as Entry", _ => Run(() => ChangeEntry(node.SceneGuid)), sceneActionStatus);
             menu.AppendAction("Open Additive",
                 _ => Run(() => ShowSceneResult(SceneAssetCommands.OpenAdditive(ResolveScene(node.SceneGuid).UnityGuid))), sceneActionStatus);
             menu.AppendAction("Open Additive and Set Active",
@@ -1794,20 +1818,151 @@ namespace DA2.AdventureFramework.Editor
             ShowSceneResult(created, created.Status == CommandStatus.Success ? created.Value : null, graphPosition);
         }
 
-        private void DeleteScene(string guid)
+        private void DeleteScene(string guid) => ReviewScene(guid, false);
+
+        private void ChangeEntry(string guid)
         {
-            SceneInfo scene = ResolveScene(guid);
-            var affected = workspace.Game?.Scenes.FirstOrDefault(item => item?.UnityGuid == guid);
-            int links = workspace.PresentationEdges.Count(edge =>
-                edge.From.NodeId == workspace.Find(guid)?.NodeId || edge.To.NodeId == workspace.Find(guid)?.NodeId);
-            string impact = affected == null ? "This scene has no game registration."
-                : affected.SceneId == workspace.Game.EntrySceneId
-                    ? "This is the game entry scene. Its registration will point to a missing asset."
-                    : $"The registration for {affected.DisplayName} will point to a missing asset.";
-            ShowSceneResult(SceneAssetCommands.Trash(scene.UnityGuid, current =>
-                EditorUtility.DisplayDialog("Move Scene to Trash",
-                    $"Move {current.Path} to the trash?\n\n{impact}\nCanvas links retained: {links}.",
-                    "Move to Trash", "Cancel")));
+            var canvas = workspace;
+            var game = canvas.Game;
+            var map = new SceneRegistrationMap(game.Scenes);
+            var previous = map.Find(game.EntrySceneId);
+            var target = map.Find(guid);
+            if (target == null || previous == target) return;
+            string Describe(SceneRegistration scene) => scene == null ? "Unassigned" :
+                $"{scene.DisplayName} · {AssetDatabase.GUIDToAssetPath(scene.UnityGuid) ?? ""} ({scene.UnityGuid})";
+            var snapshot = EditorJsonUtility.ToJson(game);
+            var path = AssetDatabase.GUIDToAssetPath(guid);
+            if (!EditorUtility.DisplayDialog("Set as Entry", Describe(previous) + " → " + Describe(target) +
+                "\nNew games start here after Generate. Existing saves keep their own scene.",
+                "Set as Entry", "Cancel")) return;
+            if (!canvas || canvas != workspace || canvas.Game != game || snapshot != EditorJsonUtility.ToJson(game) ||
+                AssetDatabase.GUIDToAssetPath(guid) != path)
+                throw new InvalidOperationException("Game or scene changed. Refresh and select the target again.");
+            var result = GameplaySceneCommands.SetEntry(game, guid);
+            ShowSceneResult(result);
+            if (result.Status == CommandStatus.Success) WorkspaceOpened?.Invoke();
+        }
+
+        internal void ReviewScene(string guid, bool clean)
+        {
+            var canvas = workspace;
+            SceneImpact plan;
+            try
+            {
+                plan = SceneImpact.Read(canvas, guid, () =>
+                    EditorUtility.DisplayCancelableProgressBar("Scene references", "Reading registered scenes", .5f));
+            }
+            catch (OperationCanceledException) { return; }
+            catch (Exception ex)
+            {
+                message.text = ex.Message;
+                inspector.Clear();
+                inspector.Add(new HelpBox(ex.Message, HelpBoxMessageType.Error));
+                inspector.Add(new Button(() => Run(() => ReviewScene(guid, clean))) { text = "Scan again" });
+                return;
+            }
+            finally { EditorUtility.ClearProgressBar(); }
+            inspector.Clear();
+            void Line(string text) => inspector.Add(new Label(text) { style = { whiteSpace = WhiteSpace.Normal } });
+            string operation = clean ? "Clean Missing Record" : "Move to Trash";
+            Line(operation + " · " + canvas.Find(guid)?.Title);
+            Line(plan.Path + "\nGUID " + guid + "\n" + plan.Scope);
+            Line(plan.Registration == null ? "Unregistered" : $"Scene ID {plan.SceneKey} · " +
+                (plan.Entry ? "Entry" : "Registered"));
+            foreach (string profile in plan.Profiles) Line(profile);
+            var sources = new Foldout { text = $"Sources ({plan.Sources.Length})", value = false };
+            foreach (string source in plan.Sources) sources.Add(new Label(source) { style = { whiteSpace = WhiteSpace.Normal } });
+            inspector.Add(sources);
+            Line($"Objects ({plan.Objects.Length}) · " + string.Join(", ", plan.Objects));
+            Line($"Presentation edges · {plan.DirectLinks} direct · {plan.Links.Length - plan.DirectLinks} child only");
+            if (clean)
+            {
+                var ids = canvas.SceneNodeIds(guid);
+                Line($"Remove node, {canvas.ObjectLayouts.Count(x => x.SceneGuid == guid)} layouts, " +
+                    $"{ids.Count(canvas.IsLocked)} locks, annotation: {canvas.GetAnnotation(guid) != null}, hidden: {canvas.IsHidden(guid)}.");
+                Line("Only Canvas data and the remaining registration will be removed. Existing saves may need migration.");
+                if (plan.Blockers.Length != 0)
+                    inspector.Add(new HelpBox(string.Join("\n", plan.Blockers) +
+                        "\nSet another Entry, open the references below or Relink the missing scene.", HelpBoxMessageType.Error));
+                if (canvas.Game && SceneId.TryParse(plan.SceneKey, out var id))
+                    inspector.Add(new Button(() => ShowUsages(new ReferenceKey(canvas.Game.GameId, ReferenceKind.Scene,
+                        id.ToString()))) { text = "Find Usages" });
+                inspector.Add(new Button(() =>
+                {
+                    if (canvas.IsHidden(guid)) canvas.SetHidden(guid, false);
+                    RefreshObjects();
+                    Select(guid);
+                    DrawInspector();
+                }) { text = "Back to Relink" });
+            }
+            else if (plan.Entry || plan.References.Length > 0)
+                inspector.Add(new HelpBox("The game may fail to build. Registrations, rules and links will remain. " +
+                    "File deletion has no Canvas Undo.", HelpBoxMessageType.Warning));
+            inspector.Add(new Button(() => Run(() => ReviewScene(guid, clean))) { text = "Scan again" });
+            inspector.Add(new Button(DrawInspector) { text = "Cancel" });
+            if (plan.DirtySources.Length > 0)
+            {
+                Line("Save these sources before proceeding: " + string.Join(", ", plan.DirtySources));
+                inspector.Add(new Button(() => Run(() =>
+                {
+                    if (workspace != canvas || SceneImpact.Read(canvas, guid).Stamp != plan.Stamp)
+                        throw new InvalidOperationException("Sources changed. Scan again before saving.");
+                    if (!EditorUtility.DisplayDialog("Save affected sources", string.Join("\n", plan.DirtySources),
+                        "Save and rescan", "Cancel")) return;
+                    foreach (var path in plan.DirtySources)
+                    {
+                        var scene = SceneManager.GetSceneByPath(path);
+                        if (SceneCatalog.IsLoadedScene(scene) && scene.isDirty &&
+                            (!EditorSceneManager.SaveScene(scene) || scene.isDirty))
+                            throw new InvalidOperationException("Save failed for " + path);
+                        var asset = AssetDatabase.LoadMainAssetAtPath(path);
+                        if (asset && EditorUtility.IsDirty(asset))
+                        {
+                            AssetDatabase.SaveAssetIfDirty(asset);
+                            if (EditorUtility.IsDirty(asset)) throw new InvalidOperationException("Save failed for " + path);
+                        }
+                    }
+                    ReviewScene(guid, clean);
+                })) { text = "Save and rescan" });
+            }
+            else if (plan.Missing == clean && (!clean || plan.Blockers.Length == 0))
+            {
+                inspector.Add(new Button(() => Run(() =>
+                {
+                    if (workspace != canvas) throw new InvalidOperationException("Workspace changed. Scan again.");
+                    if (clean)
+                    {
+                        var result = GameplaySceneCommands.Clean(canvas, plan, _ => EditorUtility.DisplayDialog(operation,
+                            $"Remove {plan.Path} ({guid}), its Canvas data, {plan.Links.Length} links and registration? " +
+                            "Old save slots may need a migration. No files will be deleted.", "Clean", "Cancel"));
+                        if (result.Status == CommandStatus.Success)
+                        {
+                            selectedGuid = selectedObjectKey = selectedEdgeId = null;
+                            retainedSelection = null;
+                            proxyEdgeIds = null;
+                            ResetUsages();
+                            ResetLinkFilters();
+                        }
+                        ShowSceneResult(result);
+                        if (result.Status == CommandStatus.Success && result.Changes.Count > 2)
+                            message.text = string.Join("\n", result.Changes.Skip(2));
+                    }
+                    else
+                        ShowSceneResult(plan.Trash(canvas, current => EditorUtility.DisplayDialog(operation,
+                            $"Move {current.Path} to Trash? {plan.References.Length} references will remain. " +
+                            "Restore with the original .meta to recover links.", operation, "Cancel")));
+                })) { text = operation });
+            }
+            Line($"Gameplay references ({plan.References.Length})");
+            foreach (var group in plan.References.GroupBy(row => row.Context.AssetPath))
+            {
+                Line(group.Key);
+                foreach (var row in group)
+                    inspector.Add(new Button(() => Run(() => Reveal(row)))
+                    {
+                        name = "scene-impact-row", userData = row, text = SceneImpact.Describe(row), style = { whiteSpace = WhiteSpace.Normal, height = StyleKeyword.Auto }
+                    });
+            }
         }
 
         private void ChangeScope(UnityEngine.Object folder)

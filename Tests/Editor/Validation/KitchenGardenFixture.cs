@@ -23,7 +23,7 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(report.HasErrors, Is.False, string.Join("\n", report.Diagnostics.Select(item => item.Message)));
         }
 
-        internal static GameConfig Create(string folder, bool includePlayerAssets = false)
+        internal static GameConfig Create(string folder, bool includePlayerAssets = false, bool sceneManagement = false)
         {
             var previous = SceneManager.GetActiveScene();
             bool replaceUntitled = SceneManager.sceneCount == 1 && string.IsNullOrEmpty(previous.path) && !previous.isDirty;
@@ -85,6 +85,13 @@ namespace DA2.AdventureFramework.Editor.Tests
                         Action(ActionKind.ConsumeItem, new ActionArgs("brassKey")), SetState("Unlocked"),
                         OpenDoorCue()),
                     Rule(new[] { IsState("Locked") }, Action(ActionKind.GiveItem, new ActionArgs("brassKey")))));
+            if (sceneManagement)
+            {
+                door.name = "DoorWest";
+                var east = CreateDoor(folder, kitchenRoot, "DoorEast", 0, out _, prefab);
+                Rules(folder, east, new TriggerBinding(InteractionTrigger.Click, null,
+                    new InteractionRule(RuleAuthoring.NewId(), false, Array.Empty<RuleCondition>(), new[] { Load(gardenId) })));
+            }
             Rules(folder, gate, new TriggerBinding(InteractionTrigger.Click, null, Rule(Array.Empty<RuleCondition>(), Load(kitchenId))));
 
             Assert.That(EditorSceneManager.SaveScene(kitchen), Is.True);
