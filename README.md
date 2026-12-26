@@ -9,6 +9,8 @@ For package verification, see [Run the Linux test player](Documentation~/Linux-T
 
 ## Preview a blank game
 
+Choose **Blank** for an empty scene. **Puzzle Room** and **NPC Dialogue** include their own interactions and require the default devices and menu. [Create, play and recover a game](Documentation~/GameSetup.md).
+
 In **Window > Adventure Framework > Game Setup**, enter a name and select **Create Adventure Game**. The defaults add an orthographic camera and an AudioListener under the inactive Gameplay root. **Default UI** creates a local panel and theme for the New Game menu. No sample import is required.
 
 In **Game Setup**, select an existing game or inspect its **ContentConfig**. Save pending changes first. Drop a saved library or dialogue into an empty field, or choose **Create & Assign**. **Add Dialogue** appends a new conversation. Undo keeps the asset file. To recover a partial assignment, drag the reported file into the indicated field. Use **Check Setup** and **Open Validate Game** to verify the catalog.
