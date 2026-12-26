@@ -91,7 +91,7 @@ namespace DA2.AdventureFramework.Editor
 
         public static IReadOnlyList<ObjectGraphNode> Build(
             CanvasWorkspace workspace, string sceneGuid, IReadOnlyList<GameObject> objects, ISet<string> conflictingIds = null,
-            IReadOnlyDictionary<GameObject, ObjectGraphNode> previous = null)
+            IReadOnlyDictionary<GameObject, ObjectGraphNode> previous = null, bool reconcile = true)
         {
             string parentNodeId = workspace.Find(sceneGuid)?.NodeId;
             var entries = objects.Select(item => (item, identity: item.GetComponent<AdventureObjectIdentity>())).ToArray();
@@ -107,10 +107,10 @@ namespace DA2.AdventureFramework.Editor
                 bool invalid = entry.identity && (!ObjectAuthoring.IsValidId(entry.identity.InstanceId) ||
                     counts[entry.identity.InstanceId] > 1 || conflictingIds?.Contains(entry.identity.InstanceId) == true);
                 var prior = previous?.GetValueOrDefault(entry.item);
-                if (entry.identity && !invalid && !EditorApplication.isPlayingOrWillChangePlaymode)
+                if (reconcile && entry.identity && !invalid && !EditorApplication.isPlayingOrWillChangePlaymode)
                     workspace.ReconcileMovedObject(sceneGuid, entry.identity.InstanceId, prior);
                 var node = new ObjectGraphNode(entry.item, entry.identity, sceneGuid, parentNodeId, invalid, workspace, entry.identity && !invalid ? rulesByTarget.GetValueOrDefault(entry.identity.InstanceId) : null);
-                if (!EditorApplication.isPlayingOrWillChangePlaymode && prior != null && !entry.identity && !prior.Object && prior.SceneGuid == sceneGuid &&
+                if (reconcile && !EditorApplication.isPlayingOrWillChangePlaymode && prior != null && !entry.identity && !prior.Object && prior.SceneGuid == sceneGuid &&
                     prior.LayoutId?.StartsWith("session:", StringComparison.Ordinal) == true &&
                     node.LayoutId?.StartsWith("unity:", StringComparison.Ordinal) == true)
                 {

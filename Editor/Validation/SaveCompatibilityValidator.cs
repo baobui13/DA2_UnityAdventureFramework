@@ -7,6 +7,80 @@ namespace DA2.AdventureFramework.Editor
 {
     internal static class SaveCompatibilityValidator
     {
+        internal static string CheckRename(GameConfig game, ReferenceKey before, ReferenceKey after,
+            int version, IReadOnlyList<string> progress)
+        {
+            if (before.Kind == ReferenceKind.AudioCue) return null;
+            string Issue(string reason) => $"Version {version} → {game.ContentVersion}, {before.Kind} {before.Id}: {reason}";
+            if (version < 1 || version >= game.ContentVersion)
+                return Issue("Specify an earlier released version or confirm unpublished content.");
+            if (before.Kind == ReferenceKind.Dialogue && progress == null)
+                return Issue("Supply the released progress IDs or confirm an empty history.");
+            var chain = new List<ContentMigration>();
+            for (int current = version; current < game.ContentVersion;)
+            {
+                var matches = game.MigrationRefs.Where(r => r?.FromVersion == current).ToArray();
+                if (matches.Length != 1 || matches[0].ToVersion <= current || matches[0].ToVersion > game.ContentVersion ||
+                    matches[0].Migration is not ContentMigration migration || !migration || !migration.IsValid())
+                    return Issue("Missing or invalid migration at " + current);
+                chain.Add(migration);
+                current = matches[0].ToVersion;
+            }
+
+            string control = Guid.NewGuid().ToString("N");
+            var flag = game.ContentConfig && game.ContentConfig.StateDefinitions
+                ? game.ContentConfig.StateDefinitions.Flags.FirstOrDefault(f => f.FlagId == before.Id) : null;
+            var value = flag?.ValueType switch
+            {
+                StateValueType.Int32 => new StateValue(42), StateValueType.String => new StateValue("probe"),
+                _ => new StateValue(true)
+            };
+            var state = new ObjectStateKey("probe");
+            var samples = before.Kind == ReferenceKind.Dialogue ? progress : new string[] { null };
+            foreach (var pair in samples)
+            {
+                var save = new SaveEnvelope(game.GameId, version, DateTimeOffset.UnixEpoch, game.EntrySceneId,
+                    new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase));
+                save.Inventory.Add(control, 1);
+                switch (before.Kind)
+                {
+                    case ReferenceKind.Scene:
+                        if (!SceneId.TryParse(before.Id, out var id)) return Issue("Invalid scene ID.");
+                        save.SceneId = id;
+                        break;
+                    case ReferenceKind.Item: save.Inventory.Add(before.Id, 2); break;
+                    case ReferenceKind.Flag: save.Flags.Add(before.Id, value); break;
+                    case ReferenceKind.Object: save.ObjectStates.Add(before.Id, state); break;
+                    case ReferenceKind.Dialogue: save.DialogueProgress.Add(before.Id, pair); break;
+                }
+                foreach (var migration in chain)
+                    if (!migration.TryApply(save, out var diagnostic)) return Issue(diagnostic);
+                bool valid = before.Kind switch
+                {
+                    ReferenceKind.Scene => save.SceneId.ToString() == after.Id,
+                    ReferenceKind.Item => save.Inventory.TryGetValue(after.Id, out int amount) && amount == 2,
+                    ReferenceKind.Flag => save.Flags.TryGetValue(after.Id, out var result) && result.Equals(value),
+                    ReferenceKind.Object => save.ObjectStates.TryGetValue(after.Id, out var result) && result.Equals(state),
+                    ReferenceKind.Dialogue => save.DialogueProgress.TryGetValue(after.Id, out var result) && result == pair,
+                    _ => false
+                };
+                if (!valid || !save.Inventory.TryGetValue(control, out int count) || count != 1)
+                    return Issue($"Missing or conflicting mapping to {after.Id} {pair}");
+            }
+            if (before.Kind is ReferenceKind.Flag or ReferenceKind.Object)
+            {
+                var sparse = new SaveEnvelope(game.GameId, version, DateTimeOffset.UnixEpoch, game.EntrySceneId,
+                    new(StringComparer.Ordinal), new(StringComparer.Ordinal), new(StringComparer.OrdinalIgnoreCase));
+                foreach (var migration in chain)
+                    if (!migration.TryApply(sparse, out var diagnostic)) return Issue(diagnostic);
+                if (before.Kind == ReferenceKind.Flag && (!sparse.Flags.TryGetValue(after.Id, out var item) ||
+                    flag != null && item.Type != flag.ValueType) ||
+                    before.Kind == ReferenceKind.Object && !sparse.ObjectStates.ContainsKey(after.Id))
+                    return Issue("Missing or invalid previous default for " + after.Id);
+            }
+            return null;
+        }
+
         internal static ContentMigrationStep[] Check(GameConfig game, StateCatalog catalog, ValidationReport report,
             IReadOnlyDictionary<string, DialogueDefinition> dialogues)
         {

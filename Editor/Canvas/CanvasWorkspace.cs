@@ -431,6 +431,18 @@ namespace DA2.AdventureFramework.Editor
         internal ObjectNodeLayout FindObjectLayout(string sceneGuid, string key) =>
             objectLayouts.Find(item => item.Matches(sceneGuid, key));
 
+        internal void RenameLayout(ObjectGraphNode original, string after)
+        {
+            CheckSchema();
+            var sceneGuid = original.SceneGuid;
+            var current = objectLayouts.SingleOrDefault(item => item.SceneGuid == sceneGuid &&
+                string.Equals(item.SubjectKey, original.LayoutId, StringComparison.OrdinalIgnoreCase));
+            Undo.RecordObject(this, "Rename Adventure ID");
+            if (current != null) current.Relocate(sceneGuid, after, current.Layout);
+            else SetObjectLayout(sceneGuid, after, original.Layout, original.NodeId).SetTitle(original.Title);
+            EditorUtility.SetDirty(this);
+        }
+
         internal void PromoteObjectLayout(ObjectGraphNode node, string key, bool withUndo)
         {
             CheckSchema();
