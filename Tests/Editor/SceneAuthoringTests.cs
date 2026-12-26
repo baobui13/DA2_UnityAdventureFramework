@@ -63,6 +63,66 @@ namespace DA2.AdventureFramework.Editor.Tests
         }
 
         [Test]
+        public void SceneDetailsUsesSelectedListWithoutActivatingProfileOrKeepingPreview()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Details")));
+            var target = canvas.Game.Scenes.Last();
+            var path = AssetDatabase.GUIDToAssetPath(target.UnityGuid);
+            var active = SceneManager.GetActiveScene();
+            int count = SceneManager.sceneCount, previews = EditorSceneManager.previewSceneCount;
+            var details = SceneDetails.Read(canvas, target.UnityGuid);
+            Assert.That(details.Source, Is.EqualTo("Saved"));
+            Assert.That(details.Devices.Single(d => d.Kind == "Camera").Status, Is.EqualTo("Enabled"));
+            Assert.That(details.Audio, Does.Contain("gardenMusic").And.Contain("gardenAmbience"));
+            Assert.That(details.Error, Is.Null);
+            Assert.That(SceneManager.GetActiveScene(), Is.EqualTo(active));
+            Assert.That(SceneManager.sceneCount, Is.EqualTo(count));
+            Assert.That(EditorSceneManager.previewSceneCount, Is.EqualTo(previews));
+            var global = EditorBuildSettings.globalScenes;
+            var current = UnityEditor.Build.Profile.BuildProfile.GetActiveBuildProfile();
+            try
+            {
+                var paths = canvas.Game.Scenes.Select(r => AssetDatabase.GUIDToAssetPath(r.UnityGuid)).ToArray();
+                EditorBuildSettings.globalScenes = paths.Select(p => new EditorBuildSettingsScene(p, true)).ToArray();
+                var profile = Spikes.BuildContextSpikeTests.CreateLinuxProfile(folder, "OverrideMissingGarden");
+                profile.overrideGlobalScenes = true;
+                profile.scenes = new[] { new EditorBuildSettingsScene(paths[0], true) };
+                Assert.That(details.Build(SceneBuildContext.None), Does.Contain("No context"));
+                Assert.That(details.Build(SceneBuildContext.Global), Does.Contain("Included [1]"));
+                Assert.That(details.Build(SceneBuildContext.Profile, profile), Does.Contain("Absent"));
+                profile.scenes = new[] { new EditorBuildSettingsScene(path, false) };
+                Assert.That(details.Build(SceneBuildContext.Profile, profile), Does.Contain("Disabled"));
+                Assert.That(details.Build(SceneBuildContext.Explicit, null, paths), Does.Contain("Included [1]"));
+                Assert.That(details.Build(SceneBuildContext.Explicit, null, new[] { path, path.Replace('/', (char)92) }),
+                    Does.Contain("Duplicate [0, 1]"));
+                Assert.That(UnityEditor.Build.Profile.BuildProfile.GetActiveBuildProfile(), Is.EqualTo(current));
+            }
+            finally { EditorBuildSettings.globalScenes = global; }
+        }
+
+        [Test]
+        public void SceneDetailsKeepsLiveDirtyStateAndAudioWhenRootIsInvalidOrSceneMissing()
+        {
+            var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Broken")));
+            string guid = canvas.Game.Scenes.Last().UnityGuid;
+            string path = AssetDatabase.GUIDToAssetPath(guid);
+            var scene = EditorSceneManager.OpenScene(path, OpenSceneMode.Additive);
+            var entry = scene.GetRootGameObjects().Select(o => o.GetComponent<AdventureSceneEntry>()).Single(e => e);
+            entry.GameplayRoot.SetActive(true);
+            EditorSceneManager.MarkSceneDirty(scene);
+            var details = SceneDetails.Read(canvas, guid);
+            Assert.That(details.Source, Does.Contain("Unsaved"));
+            Assert.That(details.Error, Does.Contain("inactive"));
+            Assert.That(details.Audio, Does.Contain("gardenMusic"));
+            Assert.That(scene.isDirty, Is.True);
+            EditorSceneManager.CloseScene(scene, true);
+            Assert.That(AssetDatabase.DeleteAsset(path), Is.True);
+            details = SceneDetails.Read(canvas, guid);
+            Assert.That(details.Source, Is.EqualTo("Missing"));
+            Assert.That(details.Audio, Does.Contain("gardenMusic"));
+        }
+
+        [Test]
         public void RelinkTransfersOwnershipAndCleanOnlyRemovesTheOldNode()
         {
             var canvas = CreateSceneWorkspace(AssetDatabase.GUIDToAssetPath(AssetDatabase.CreateFolder(folder, "Relink")));

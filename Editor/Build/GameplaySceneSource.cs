@@ -7,6 +7,9 @@ namespace DA2.AdventureFramework.Editor
 {
     internal static class GameplaySceneSource
     {
+        internal static (Camera[] Cameras, AudioListener[] Listeners) Devices(GameObject root) =>
+            (root.GetComponentsInChildren<Camera>(true), root.GetComponentsInChildren<AudioListener>(true));
+
         internal static byte[] Capture(AdventureSceneEntry entry)
         {
             using var buffer = new MemoryStream();
@@ -22,14 +25,13 @@ namespace DA2.AdventureFramework.Editor
                 writer.Write(binding is Behaviour behaviour && behaviour.enabled);
             }
 
-            var cameras = root.GetComponentsInChildren<Camera>(true);
+            var (cameras, listeners) = Devices(root);
             writer.Write(cameras.Length);
             foreach (var camera in cameras)
             {
                 WriteComponent(writer, camera);
                 writer.Write(camera.enabled);
             }
-            var listeners = root.GetComponentsInChildren<AudioListener>(true);
             writer.Write(listeners.Length);
             foreach (var listener in listeners)
             {
