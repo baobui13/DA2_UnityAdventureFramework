@@ -36,6 +36,39 @@ namespace DA2.AdventureFramework.Editor.Tests
             window.Repaint();
         }
 
+        [UnityTest, Explicit("Run in an isolated graphics Editor")]
+        public IEnumerator FiltersKeepCoordinatesAndRespectNewHierarchySelection()
+        {
+            var guid = GuidOf(garden);
+            workspace.SetCollapsed(workspace.Find(guid), false);
+            var nodes = new ObjectCatalog().Project(workspace)[guid];
+            var hidden = nodes.Single(n => n.Title == "Sleeping");
+            var visible = nodes.Single(n => n.Object == door);
+            workspace.CommitObjectLayout(guid, hidden.LayoutId, new Rect(-320, -180, 236, 112));
+            Selection.activeGameObject = null;
+            Show();
+            yield return null;
+            yield return null;
+
+            var root = window.rootVisualElement;
+            var view = root.Q<CanvasViewport>();
+            Vector2 FrameDoor()
+            {
+                Assert.That(view.FrameKeys(new[] { visible.ViewKey }, out _), Is.True);
+                return view.GraphToView(Vector2.zero);
+            }
+            var before = FrameDoor();
+            view.SetSelection(hidden.ViewKey);
+            root.Q<ToolbarToggle>("filter-registered").value = true;
+            Assert.That(view.Selection, Is.Empty);
+            var after = FrameDoor();
+            Selection.activeGameObject = door.gameObject;
+            yield return null;
+            Assert.That(view.Selection, Does.Contain(visible.ViewKey));
+            window.ClearFilters();
+            Assert.That((after, view.Selection.Single()), Is.EqualTo((before, visible.ViewKey)));
+        }
+
         [UnityTest, Explicit("Attached graphics Editor")]
         public IEnumerator FiltersKeepProxiesAndRestoreSelectionAfterBack()
         {

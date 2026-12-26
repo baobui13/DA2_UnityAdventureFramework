@@ -181,7 +181,8 @@ namespace DA2.AdventureFramework.Editor
 
         public void SetNodes(IReadOnlyList<SceneNode> nodes, string selected,
             IReadOnlyDictionary<string, IReadOnlyList<ICanvasNode>> groups, Action<string> toggle,
-            IReadOnlyList<CanvasEdge> projectedEdges, IReadOnlyDictionary<string, string> collapsedChildren, ICanvasNode temporary = null, ICanvasNode childCard = null)
+            IReadOnlyList<CanvasEdge> projectedEdges, IReadOnlyDictionary<string, string> collapsedChildren,
+            ICanvasNode temporary = null, ICanvasNode childCard = null, Func<string, bool> includeChild = null)
         {
             CancelGesture();
             toggleScene = toggle;
@@ -196,11 +197,13 @@ namespace DA2.AdventureFramework.Editor
                 if (!groups.TryGetValue(scene.SceneGuid, out var children))
                     continue;
 
+                // Hidden siblings still determine the local origin and minimum frame size.
                 Rect minimum = GetFrameBounds(scene.Layout, children, out Vector2 offset);
                 var bounds = new Rect(minimum.position, Vector2.Max(minimum.size, scene.ExpandedSize));
                 cardLayouts.Add(new CardLayout(scene, bounds, minimum: minimum, expanded: true));
                 foreach (var child in children)
                 {
+                    if (includeChild != null && !includeChild(child.ViewKey)) continue;
                     var layout = child.Layout;
                     layout.position += offset;
                     cardLayouts.Add(new CardLayout(child, layout, scene.ViewKey, offset));

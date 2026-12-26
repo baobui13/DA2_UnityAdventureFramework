@@ -683,8 +683,7 @@ namespace DA2.AdventureFramework.Editor
             TemporaryCards(out var temporary, out var childCard);
             var visible = workspace.Nodes.Where(node => !workspace.IsHidden(node.SceneGuid) &&
                 Included(node.SceneGuid) && node.SceneGuid != temporary?.ViewKey).ToArray();
-            var groups = objectGroups.ToDictionary(pair => pair.Key, pair => filters.Active ?
-                (IReadOnlyList<ICanvasNode>)pair.Value.Where(n => Included(n.ViewKey)).ToArray() : pair.Value);
+            var groups = objectGroups.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<ICanvasNode>)pair.Value);
             var closed = visible.Where(node => node.Collapsed && node.Status == SceneStatus.Available)
                 .ToDictionary(node => node.SceneGuid, node => node.NodeId);
             var proxies = workspace.ObjectLayouts.Where(child => closed.ContainsKey(child.SceneGuid))
@@ -701,7 +700,8 @@ namespace DA2.AdventureFramework.Editor
             }
             gameplayLinks = GameplayLinks.Project(knownObjects, workspace).ToArray();
             viewport.RequireBothEndpoints = filters.Active;
-            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(), proxies, temporary, childCard);
+            viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(),
+                proxies, temporary, childCard, filters.Active ? Included : null);
             if (detail == null && retainedSelection != null)
             {
                 viewport.RestoreSelection(retainedSelection, selectedObjectKey ?? selectedGuid);
@@ -792,6 +792,7 @@ namespace DA2.AdventureFramework.Editor
                 var node = FindObjectNode(selected.GetInstanceID().ToString());
                 if (node != null && Included(node.ViewKey) && node.ViewKey != selectedObjectKey)
                 {
+                    retainedSelection = null;
                     selectedGuid = node.SceneGuid;
                     selectedObjectKey = node.ViewKey;
                     selectedEdgeId = null;
@@ -812,6 +813,7 @@ namespace DA2.AdventureFramework.Editor
         private void SelectEdge(string edgeId)
         {
             LeaveResults();
+            retainedSelection = null;
             selectedEdgeId = edgeId;
             selectedGuid = null;
             selectedObjectKey = null;
