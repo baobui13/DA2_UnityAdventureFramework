@@ -285,7 +285,9 @@ namespace DA2.AdventureFramework.Editor
             }
             if (rules && Same(rules.OwnerObjectId, target.Instance))
                 RuleInspector.Draw(inspector, rules, () => { MarkOutdated(); QueueObjectRefresh(); },
-                    DrawRulePort, workspace.Game?.ContentConfig, focusedRule, ShowRuleUsages, focusField);
+                    DrawRulePort, workspace.Game?.ContentConfig, focusedRule, ShowRuleUsages, focusField,
+                    Usages, ScanUsages, ShowRelations, SceneForRules(target.Guid),
+                    loc => { focusField = loc; focusedRule = loc.RuleId; });
         }
 
         internal void OpenDetail(Func<string, CommandResult<string>> open)

@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using UnityEditor;
 using UnityEditor.UIElements;
 using UnityEngine.UIElements;
@@ -29,9 +30,20 @@ namespace DA2.AdventureFramework.Editor
             var nodes = new VisualElement();
             root.Add(nodes);
 
+            var picks = new Foldout { text = "Choice references" };
+            root.Add(picks);
+            string visibleNode;
+            ContentConfig Content()
+            {
+                var owners = AssetDatabase.FindAssets("t:ContentConfig", new[] { "Assets" })
+                    .Select(g => AssetDatabase.LoadAssetAtPath<ContentConfig>(AssetDatabase.GUIDToAssetPath(g)))
+                    .Where(c => c && c.Dialogues.Contains((DialogueDefinition)target)).Take(2).ToArray();
+                return owners.Length == 1 ? owners[0] : null;
+            }
+
             ShowNodes(target == requestedDefinition ? requestedNode : null);
             Validate();
-            root.RegisterCallback<SerializedPropertyChangeEvent>(_ => Validate());
+            root.RegisterCallback<SerializedPropertyChangeEvent>(_ => { Validate(); DrawPicks(); });
             root.RegisterCallback<AttachToPanelEvent>(_ => NodeRequested += OnNodeRequested);
             root.RegisterCallback<DetachFromPanelEvent>(_ => NodeRequested -= OnNodeRequested);
             return root;
@@ -44,7 +56,9 @@ namespace DA2.AdventureFramework.Editor
 
             void ShowNodes(string nodeId)
             {
+                visibleNode = nodeId;
                 nodes.Clear();
+                DrawPicks();
                 var list = serializedObject.FindProperty("nodes");
                 for (int index = 0; nodeId != null && index < list.arraySize; index++)
                 {
@@ -66,6 +80,22 @@ namespace DA2.AdventureFramework.Editor
                 nodes.Add(new PropertyField(list));
                 if (nodes.panel != null)
                     nodes.Bind(serializedObject);
+            }
+
+            void DrawPicks()
+            {
+                picks.Clear();
+                var dialogue = (DialogueDefinition)target;
+                var reader = new ReferenceFields(default);
+                reader.Read(dialogue);
+                foreach (var row in reader.Rows.Where(ReferencePicker.Supported))
+                {
+                    var loc = row.Location;
+                    if (visibleNode != null && visibleNode != loc.NodeId) continue;
+                    picks.Add(new Label($"{loc.NodeId} / {loc.ChoiceId} · {loc.ExpectedKind} {row.Context.StepOrdinal} · {row.Raw}"));
+                    ReferencePicker.Add(picks, dialogue, row, Content, null, DrawPicks,
+                        relations: current => AdventureCanvasWindow.ShowChoiceRelations(Content(), current));
+                }
             }
 
             void Validate()

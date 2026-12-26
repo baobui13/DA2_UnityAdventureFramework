@@ -167,3 +167,39 @@
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+.adventure-diagram {
+    background-color: rgb(32, 39, 47);
+    color: rgb(233, 241, 246);
+    padding: 12px;
+}
+
+.adventure-diagram .resource-graph {
+    padding: 18px;
+    flex-grow: 1;
+}
+
+.adventure-diagram #resource-node,
+.adventure-diagram #resource-owner {
+    background-color: rgb(48, 61, 73);
+    border-radius: 6px;
+    padding: 10px;
+}
+
+.adventure-diagram #resource-node {
+    background-color: rgb(28, 89, 105);
+    -unity-font-style: bold;
+    -unity-text-align: middle-center;
+}
+
+.adventure-diagram .flow-line {
+    padding: 4px;
+    margin-bottom: 2px;
+    border-left-width: 2px;
+    border-left-color: rgb(107, 171, 192);
+}
+
+.adventure-diagram .flow-branch {
+    background-color: rgb(42, 66, 81);
+    -unity-font-style: bold;
+}

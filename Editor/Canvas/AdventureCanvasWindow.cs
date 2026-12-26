@@ -1257,7 +1257,9 @@ namespace DA2.AdventureFramework.Editor
                 if (node.Rules)
                 {
                     if (string.Equals(node.Rules.OwnerObjectId, node.LayoutId, StringComparison.OrdinalIgnoreCase))
-                        RuleInspector.Draw(inspector, node.Rules, RefreshObjects, DrawRulePort, workspace.Game?.ContentConfig, find: ShowRuleUsages);
+                        RuleInspector.Draw(inspector, node.Rules, RefreshObjects, DrawRulePort, workspace.Game?.ContentConfig,
+                            find: ShowRuleUsages, index: Usages, scan: ScanUsages, relations: ShowRelations,
+                            scene: SceneForRules(AssetDatabase.AssetPathToGUID(node.Target.scene.path)));
                     else
                         inspector.Add(new HelpBox("This ruleset belongs to a different Adventure Object.", HelpBoxMessageType.Error));
                 }

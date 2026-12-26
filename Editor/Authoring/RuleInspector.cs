@@ -22,7 +22,9 @@ namespace DA2.AdventureFramework.Editor
 
         public static void Draw(VisualElement host, ObjectRuleSet set, Action refresh,
             Func<GameplayPort, VisualElement> portView, ContentConfig content, string focusRule = null,
-            Action<UsageRow> find = null, FieldLocator? focus = null)
+            Action<UsageRow> find = null, FieldLocator? focus = null, UsageIndex index = null,
+            Action scan = null, Action<UsageRow> relations = null, SceneId scene = default,
+            Action<FieldLocator> remember = null)
         {
             var editor = new VisualElement { name = "rule-inspector" };
             host.Add(editor);
@@ -43,7 +45,7 @@ namespace DA2.AdventureFramework.Editor
             ReferenceFields ReadFields()
             {
                 var result = new ReferenceFields(default);
-                if (find != null && set)
+                if (set)
                     result.Read(set, new UsageContext { OwnerId = set.OwnerObjectId });
                 return result;
             }
@@ -55,6 +57,8 @@ namespace DA2.AdventureFramework.Editor
                 foreach (var row in fields[(ruleId, memberId, condition)])
                 {
                     var loc = row.Location;
+                    ReferencePicker.Add(parent, set, row, () => content, index, refresh, scan, relations);
+                    if (find == null) continue;
                     var button = new Button(() =>
                     {
                         // Bound edits can land before the inspector is rebuilt. Resolve by ID, never by array index.
@@ -90,7 +94,13 @@ namespace DA2.AdventureFramework.Editor
                 var trigger = At(triggers, t);
                 var triggerPanel = new Foldout { text = ((InteractionTrigger)trigger.FindPropertyRelative("trigger").intValue).ToString() };
                 editor.Add(triggerPanel);
+                var triggerKind = (InteractionTrigger)trigger.FindPropertyRelative("trigger").intValue;
+                triggerPanel.Add(new Button(() => ShowFlow(set, triggerKind, scene, triggerPanel, remember))
+                    { text = "Rule Flow", name = "rule-flow", userData = triggerKind });
                 Field(triggerPanel, trigger, "fallback", "Fallback");
+                if (focus is FieldLocator saved && saved.Trigger == triggerKind && saved.SetId == set.RuleSetId &&
+                    saved.Field is "enabled" or "fallback" or "action.args.text")
+                    triggerPanel.schedule.Execute(() => FocusStep(triggerPanel, saved));
                 var rules = trigger.FindPropertyRelative("rules");
                 for (int r = 0; r < rules.arraySize; r++)
                 {
@@ -129,7 +139,8 @@ namespace DA2.AdventureFramework.Editor
                     {
                         int conditionIndex = c;
                         var condition = At(conditions, c);
-                        var conditionPanel = new Foldout { text = $"Condition {c + 1}" };
+                        var conditionPanel = new Foldout { text = $"Condition {c + 1}", name = "flow-condition",
+                            userData = (ruleId, condition.FindPropertyRelative("conditionId").stringValue) };
                         panel.Add(conditionPanel);
                         Usages(conditionPanel, ruleId, condition.FindPropertyRelative("conditionId").stringValue, true);
                         var kind = (ConditionKind)condition.FindPropertyRelative("kind").intValue;
@@ -177,7 +188,7 @@ namespace DA2.AdventureFramework.Editor
                     {
                         int actionIndex = a;
                         var action = At(actions, a);
-                        var actionPanel = new Foldout { text = $"Action {a + 1}",
+                        var actionPanel = new Foldout { name = "flow-action", text = $"Action {a + 1}",
                             userData = (ruleId, action.FindPropertyRelative("actionId").stringValue) };
                         panel.Add(actionPanel);
                         var kind = (ActionKind)action.FindPropertyRelative("kind").intValue;
@@ -264,6 +275,68 @@ namespace DA2.AdventureFramework.Editor
                     root => RuleAuthoring.AddRule(At(root, triggerIndex).FindPropertyRelative("rules")), refresh));
             }
             editor.Bind(serialized);
+        }
+
+        static void ShowFlow(ObjectRuleSet set, InteractionTrigger trigger, SceneId scene, Foldout panel, Action<FieldLocator> remember)
+        {
+            VisualElement root = panel;
+            while (root.parent != null && !root.ClassListContains("adventure-window")) root = root.parent;
+            var diagram = CanvasViewport.OpenDiagram(root, trigger + " · Rule Flow");
+            var snapshot = UnityEngine.JsonUtility.ToJson(set);
+            var notice = new Label();
+            diagram.Add(notice);
+            foreach (var step in RuleFlowProjection.Read(set, trigger, scene))
+            {
+                var loc = step.Source;
+                var line = new VisualElement { style = { flexDirection = FlexDirection.Row, alignItems = Align.Center } };
+                line.AddToClassList("flow-line");
+                if (step.Kind is RuleFlowProjection.Role.Rule or RuleFlowProjection.Role.Gate)
+                    line.AddToClassList("flow-branch");
+                line.style.marginLeft = step.Kind == RuleFlowProjection.Role.Rule ? 0 : 20;
+                if (loc.Field == null) line.Add(new Label(step.Label));
+                else line.Add(new Button(() =>
+                {
+                    if (!set || panel.panel == null || snapshot != UnityEngine.JsonUtility.ToJson(set) ||
+                        !FocusStep(panel, loc))
+                    {
+                        notice.text = "Source changed or ambiguous. Reopen the trigger.";
+                        return;
+                    }
+                    remember?.Invoke(loc);
+                    root.Q("canvas-diagram")?.RemoveFromHierarchy();
+                }) { text = step.Label, name = "flow-step", userData = loc });
+                line.Add(new Label("  →  " + step.Outcome));
+                diagram.Add(line);
+            }
+        }
+
+        static bool FocusStep(Foldout trigger, FieldLocator loc)
+        {
+            Foldout panel = trigger;
+            if (loc.RuleId != null)
+            {
+                var matches = trigger.Query<Foldout>("canvas-rule").ToList().Where(f => Equals(f.userData, loc.RuleId)).ToArray();
+                if (matches.Length != 1) return false;
+                panel = matches[0];
+                if (loc.MemberId != null)
+                {
+                    var name = loc.Field.StartsWith("condition.", StringComparison.Ordinal) ? "flow-condition" : "flow-action";
+                    var members = panel.Query<Foldout>(name).ToList()
+                        .Where(f => Equals(f.userData, (loc.RuleId, loc.MemberId))).ToArray();
+                    if (members.Length != 1) return false;
+                    panel = members[0];
+                }
+            }
+            string suffix = loc.Field.Substring(loc.Field.IndexOf('.') + 1);
+            var property = panel.Query<PropertyField>().ToList().FirstOrDefault(f =>
+                f.bindingPath?.EndsWith("." + suffix, StringComparison.Ordinal) == true);
+            VisualElement field = property?.Q<TextField>() ?? (VisualElement)property?.Q<Toggle>() ?? property;
+            if (field == null && loc.MemberId != null) field = panel.Q("rule-port-" + loc.MemberId)?.Q<Button>();
+            if (field == null) return false;
+            for (var parent = panel; parent != null; parent = parent.GetFirstAncestorOfType<Foldout>())
+                parent.value = true;
+            FocusReference(field, loc);
+            return true;
         }
 
         private static SerializedProperty At(SerializedProperty array, int index) => array.GetArrayElementAtIndex(index);

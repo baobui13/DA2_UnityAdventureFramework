@@ -85,6 +85,28 @@ namespace DA2.AdventureFramework.Editor
     {
         internal IReadOnlyDictionary<string, CanvasResult> Summaries = new Dictionary<string, CanvasResult>();
         internal event Action<string, string> IndicatorClicked;
+        // Keep temporary diagrams outside the transformed graph and its gesture handlers.
+        internal static ScrollView OpenDiagram(VisualElement root, string title)
+        {
+            root.Q("canvas-diagram")?.RemoveFromHierarchy();
+            var layer = new VisualElement { name = "canvas-diagram", focusable = true };
+            layer.style.position = Position.Absolute;
+            layer.style.top = layer.style.bottom = layer.style.left = layer.style.right = 0;
+            layer.AddToClassList("adventure-diagram");
+            var close = new Button(layer.RemoveFromHierarchy) { text = "Close  ·  " + title, name = "close-diagram" };
+            layer.Add(close);
+            var scroll = new ScrollView(ScrollViewMode.VerticalAndHorizontal);
+            layer.Add(scroll);
+            layer.RegisterCallback<KeyDownEvent>(e =>
+            {
+                if (e.keyCode == KeyCode.Escape) layer.RemoveFromHierarchy();
+                e.StopPropagation();
+            });
+            root.Add(layer);
+            close.Focus();
+            return scroll;
+        }
+
         private enum Gesture { None, Pan, Move, Resize, Marquee }
 
         private sealed class Card

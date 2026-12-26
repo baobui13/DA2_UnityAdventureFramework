@@ -20,6 +20,7 @@ namespace DA2.AdventureFramework.Editor
 
         void ResetUsages()
         {
+            rootVisualElement.Q("canvas-diagram")?.RemoveFromHierarchy();
             showUsages = false;
             usageResult = null;
             focusField = null;
@@ -141,6 +142,8 @@ namespace DA2.AdventureFramework.Editor
             list.Add(new Label($"{direct.Length} direct · {rows.Count(r => r.Role == UsageRole.Implicit)} implicit · " +
                 $"{direct.Select(r => r.Location).Distinct().Count()} direct fields"));
             if (rows.Length == 0) list.Add(new Label(Usages.Complete ? "No results" : "No results in scanned sources yet"));
+            if (key.Kind is not (ReferenceKind.Scene or ReferenceKind.Object))
+                list.Add(new Button(() => ShowRelations(key)) { name = "show-relations", text = "Relations" });
             ChangeControls(list, key, rows);
             usagePage = Math.Min(usagePage, Math.Max(0, (rows.Length - 1) / CanvasSearch.PageSize));
             if (usagePage > 0)

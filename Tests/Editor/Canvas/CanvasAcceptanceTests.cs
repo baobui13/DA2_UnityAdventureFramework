@@ -183,6 +183,137 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
         }
 
         [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator ResourceDiagramsPreserveCanvasAndRevealEveryUse()
+        {
+            RequireGraphics();
+            var game = KitchenGardenFixture.Create(folder, false);
+            var dialogue = ScriptableObject.CreateInstance<DialogueDefinition>();
+            ReferenceFieldsTests.SetChoice(dialogue, new RuleCondition(ConditionKind.HasItem, "brassKey"));
+            AssetDatabase.CreateAsset(dialogue, folder + "/Choice.asset");
+            using (var config = new SerializedObject(game.ContentConfig))
+            {
+                var dialogues = config.FindProperty("dialogues");
+                dialogues.arraySize = 1;
+                dialogues.GetArrayElementAtIndex(0).objectReferenceValue = dialogue;
+                config.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssetIfDirty(game.ContentConfig);
+            }
+            var pickup = AssetDatabase.LoadAssetAtPath<ObjectRuleSet>(folder + "/BrassKey.asset");
+            using (var data = new SerializedObject(pickup))
+            {
+                var actions = data.FindProperty("triggerBindings.Array.data[0].rules.Array.data[0].actions");
+                actions.arraySize += 3;
+                for (int n = 1; n <= 2; n++)
+                    actions.GetArrayElementAtIndex(actions.arraySize - 1 - n).boxedValue =
+                        new RuleAction("bell" + n, ActionKind.PlayAudio, new ActionArgs("doorLocked"));
+                actions.GetArrayElementAtIndex(actions.arraySize - 1).boxedValue =
+                    new RuleAction("talk", ActionKind.StartDialogue, new ActionArgs(dialogue.DialogueId));
+                data.ApplyModifiedPropertiesWithoutUndo();
+                AssetDatabase.SaveAssetIfDirty(pickup);
+            }
+            workspace.Initialize(game, folder);
+            workspace.Reconcile(folder);
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.ShowUtility();
+            var root = window.rootVisualElement;
+            for (int i = 0; i < 6; i++) yield return null;
+            Submit(root.Query<Button>().ToList().Single(b => b.text == "Edges"));
+            root.Q<EnumField>("edge-filter").value = AdventureCanvasWindow.EdgeFilter.Gameplay;
+            Submit(root.Q<Button>("find-usages"));
+            for (int i = 0; i < 30 && window.Usages.Running; i++) yield return null;
+            Assert.IsTrue(window.Usages.Complete, window.Usages.Status);
+            var viewport = root.Q<CanvasViewport>();
+            viewport.SetView(new Vector2(46, 38), .65f);
+            viewport.SetSelection(workspace.Nodes[0].SceneGuid);
+            var before = EditorJsonUtility.ToJson(workspace);
+            var path = AssetDatabase.GetAssetPath(workspace);
+            var saved = System.IO.File.ReadAllBytes(path);
+            var rows = window.Usages.Rows.Where(r => r.Role == UsageRole.Direct).ToArray();
+            foreach (var kind in new[] { ReferenceKind.Item, ReferenceKind.Flag, ReferenceKind.Dialogue,
+                         ReferenceKind.AudioCue, ReferenceKind.AnimationCue })
+            {
+                var key = rows.First(r => r.Key.Kind == kind &&
+                    (kind != ReferenceKind.AudioCue || r.Raw == "doorLocked")).Key;
+                root.Q<EnumField>("usage-kind").value = kind;
+                root.Q<TextField>("usage-id").value = key.Id;
+                if (key.Scope != null) root.Q<TextField>("usage-owner").value = key.Scope;
+                Submit(root.Q<Button>("show-relations"));
+                yield return null;
+                Assert.AreEqual(key, root.Q("resource-node").userData);
+                if (kind == ReferenceKind.AudioCue)
+                {
+                    Assert.AreEqual(2, root.Query("resource-owner").ToList().Count);
+                    Assert.AreEqual(3, root.Query<Button>("resource-use").ToList().Count);
+                }
+                CollectionAssert.AreEquivalent(rows.Where(r => r.Key.Equals(key)).Select(r => r.Location),
+                    root.Query<Button>("resource-use").ToList().Select(b => ((UsageRow)b.userData).Location));
+                Submit(root.Q<Button>("close-diagram"));
+                Assert.IsNull(root.Q("canvas-diagram"));
+                Assert.AreEqual(new Vector2(46.65f, 38.65f), viewport.GraphToView(Vector2.one));
+                CollectionAssert.AreEqual(new[] { workspace.Nodes[0].SceneGuid }, viewport.Selection);
+                Assert.AreEqual(before, EditorJsonUtility.ToJson(workspace));
+                CollectionAssert.AreEqual(saved, System.IO.File.ReadAllBytes(path));
+            }
+            Submit(root.Query<Button>().ToList().Single(b => b.text == "Edges"));
+            Assert.AreEqual(AdventureCanvasWindow.EdgeFilter.Gameplay, root.Q<EnumField>("edge-filter").value);
+            var previous = Selection.activeObject;
+            try
+            {
+                var item = rows.First(r => r.Key.Kind == ReferenceKind.Item && r.Location.Trigger.HasValue);
+                window.ShowRelations(item.Key);
+                Button ItemUse() => root.Query<Button>("resource-use").ToList()
+                    .SingleOrDefault(b => ((UsageRow)b.userData).Location.Equals(item.Location));
+                var stale = ItemUse();
+                window.Usages.Invalidate();
+                Submit(stale);
+                Assert.NotNull(root.Q("canvas-diagram"), "Stale links must not navigate.");
+                Submit(root.Q<Button>("retry-relations"));
+                for (int i = 0; i < 90 && (window.Usages.Running || ItemUse() == null); i++)
+                    yield return null;
+                Assert.IsTrue(window.Usages.Complete, window.Usages.Status);
+                Assert.NotNull(ItemUse());
+                Submit(ItemUse());
+                Assert.IsNull(root.Q("canvas-diagram"), "A completed scan should allow navigation immediately.");
+                for (int i = 0; i < 12; i++) yield return null;
+                Assert.IsTrue(root.Query<TextField>().ToList().Any(f => item.Location.Equals(f.userData)));
+                var pick = root.Query<Button>("pick-reference").ToList().First(b => item.Location.Equals(b.userData));
+                Submit(pick);
+                Assert.NotNull(pick.parent.Q<Button>("pick-option"));
+                Submit(pick.parent.Q<Button>("cancel-picker"));
+                Assert.IsNull(pick.parent.Q<Button>("pick-option"));
+                Submit(pick.parent.Q<Button>("reference-relations"));
+                Assert.AreEqual(item.Key, root.Q("resource-node").userData);
+                Submit(root.Q<Button>("close-diagram"));
+                var unchanged = EditorJsonUtility.ToJson(workspace);
+                foreach (var field in new[] { "enabled", item.Location.Field })
+                {
+                    var trigger = root.Query<Button>("rule-flow").ToList().Single(b => Equals(b.userData, item.Location.Trigger));
+                    Submit(trigger);
+                    yield return null;
+                    var layer = root.panel.visualTree.Q("canvas-diagram");
+                    Assert.NotNull(layer);
+                    var steps = layer.Query<Button>("flow-step").ToList();
+                    var step = field == "enabled" ? steps.Single(b => b.text == "AND" &&
+                        ((FieldLocator)b.userData).RuleId == item.Location.RuleId) :
+                        steps.Single(b => item.Location.Equals(b.userData));
+                    Submit(step);
+                    for (int i = 0; i < 4; i++) yield return null;
+                    Assert.IsNull(root.panel.visualTree.Q("canvas-diagram"));
+                    Assert.IsTrue(root.Query<VisualElement>().ToList().Any(f => Equals(f.userData, step.userData) &&
+                        f.style.borderLeftWidth.value == 3), field);
+                    Assert.AreEqual(unchanged, EditorJsonUtility.ToJson(workspace));
+                }
+            }
+            finally
+            {
+                Selection.activeObject = previous;
+                var scene = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(folder + "/Kitchen.unity");
+                if (scene.isLoaded) UnityEditor.SceneManagement.EditorSceneManager.CloseScene(scene, true);
+            }
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
         public IEnumerator FindUsagesRevealsBoundChoiceAndProfileFields()
         {
             RequireGraphics();
