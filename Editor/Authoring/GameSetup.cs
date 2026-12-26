@@ -27,10 +27,14 @@ namespace DA2.AdventureFramework.Editor
         internal static CommandResult<GameConfig> CreateChecked(string parent, string name, bool confirmed,
             Action<string> beforeWrite = null, Action beforeBootstrap = null,
             Setup2DMode devices = Setup2DMode.Legacy, SetupUIMode ui = SetupUIMode.Legacy,
-            Action<string> afterSceneSave = null)
+            Action<string> afterSceneSave = null, GameTemplate template = GameTemplate.Blank)
         {
             if (!confirmed)
                 return new(CommandStatus.Cancelled, revision: revision);
+
+            if (!Enum.IsDefined(typeof(GameTemplate), template) ||
+                (template != GameTemplate.Blank && (devices != Setup2DMode.Minimal || ui != SetupUIMode.Default)))
+                return Reject(null, parent, "INVALID_GAME_SETUP", "Interactive templates require Minimal 2D and Default UI.");
 
             bool legacy = devices == Setup2DMode.Legacy && ui == SetupUIMode.Legacy;
             if (!legacy && (devices is not (Setup2DMode.Minimal or Setup2DMode.Manual) ||
@@ -59,6 +63,9 @@ namespace DA2.AdventureFramework.Editor
                 if (Exists(folder))
                     return Reject(null, folder, "GAME_PATH_IN_USE", "The game folder already exists. Choose another name or open its GameConfig.");
 
+                foreach (string file in GameTemplates.Files(template, ui == SetupUIMode.Default))
+                    EnsureAvailable($"{folder}/{file}");
+
                 step = "Create game folder";
                 beforeWrite?.Invoke(step);
                 CreateFolder(parent, name, changes);
@@ -67,7 +74,7 @@ namespace DA2.AdventureFramework.Editor
                 config = ScriptableObject.CreateInstance<GameConfig>();
                 config.Initialize(name, devices, ui);
                 CreateAsset(config, $"{folder}/GameConfig.asset", changes);
-                return Complete(config, folder, changes, beforeBootstrap, afterSceneSave: afterSceneSave);
+                return Complete(config, folder, changes, beforeBootstrap, afterSceneSave: afterSceneSave, template: template, beforeWrite: beforeWrite);
             }
             catch (Exception ex)
             {
@@ -141,7 +148,7 @@ namespace DA2.AdventureFramework.Editor
 
         private static CommandResult<GameConfig> Complete(GameConfig game, string folder, List<string> changes,
             Action beforeBootstrap, SetupRepair plan = null, Action<string> afterSceneSave = null,
-            string selectedPanel = null)
+            string selectedPanel = null, GameTemplate template = GameTemplate.Blank, Action<string> beforeWrite = null)
         {
             string step = "Check game setup";
             string configGuid = AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(game));
@@ -257,7 +264,17 @@ namespace DA2.AdventureFramework.Editor
                     workspace.Save();
                     changes.Add(AssetDatabase.GetAssetPath(workspace));
                 }
-                return new(CommandStatus.Success, game, changes.Count > 0 ? ++revision : revision, changes: changes);
+                if (template != GameTemplate.Blank)
+                {
+                    step = $"Finish {template} in {entryPath}";
+                    GameTemplates.Apply(template, game, folder, entryPath, changes, path =>
+                    {
+                        step = $"Incomplete {template}: {path} · Game {game.GameId} · Entry {game.EntrySceneId} · " +
+                            $"Objects pending save in {entryPath}";
+                        beforeWrite?.Invoke(path);
+                    });
+                }
+                return new(CommandStatus.Success, ReloadConfig(), changes.Count > 0 ? ++revision : revision, changes: changes);
             }
             catch (Exception ex)
             {

@@ -124,17 +124,36 @@ namespace DA2.AdventureFramework.Editor
             root.Add(folder);
             var minimal = new Toggle("Add 2D Camera & Listener") { value = true };
             var menu = new DropdownField("UI Mode", new() { "Default UI", "Self-managed" }, 0);
+            var template = new DropdownField("Template", new() { "Blank", "Puzzle Room", "NPC Dialogue" }, 0);
             var hint = new HelpBox("", HelpBoxMessageType.Info);
+            bool blankDevices = minimal.value;
+            int blankMenu = menu.index;
             void Explain()
             {
                 string parent = folder.value ? AssetDatabase.GetAssetPath(folder.value) : "Assets";
-                hint.text = $"{parent}/{title.value?.Trim()}\nGameConfig, Bootstrap, Entry, ContentConfig, workspace" +
-                    (menu.index == 0 ? ", panel and theme." : ".") + "\n" +
-                    (minimal.value ? "Entry includes a 2D Camera and AudioListener." :
-                    "Before Generate, add a Camera and AudioListener to an active child of inactive Gameplay in Entry.") +
-                    "\n" + (menu.index == 0 ? "Preview opens the New Game menu." :
-                    "Preview starts Entry automatically. Supply your own UI.");
+                var choice = (GameTemplate)template.index;
+                hint.text = $"{parent}/{title.value?.Trim()}\n" + string.Join("\n", GameTemplates.Files(choice, menu.index == 0)) +
+                    "\n" + GameTemplates.Description(choice) +
+                    (minimal.value ? "\nEntry includes a 2D Camera and AudioListener." :
+                    "\nBefore Generate, add a Camera and AudioListener to an active child of inactive Gameplay in Entry.") +
+                    (menu.index == 0 ? "\nPreview opens the New Game menu." :
+                    "\nPreview starts Entry automatically. Supply your own UI.");
             }
+            template.RegisterValueChangedCallback(change =>
+            {
+                if (change.previousValue == "Blank")
+                {
+                    blankDevices = minimal.value;
+                    blankMenu = menu.index;
+                }
+                bool blank = template.index == 0;
+                minimal.SetEnabled(blank);
+                menu.SetEnabled(blank);
+                minimal.SetValueWithoutNotify(!blank || blankDevices);
+                menu.SetValueWithoutNotify(menu.choices[blank ? blankMenu : 0]);
+                Explain();
+            });
+            root.Add(template);
             title.RegisterValueChangedCallback(_ => Explain());
             folder.RegisterValueChangedCallback(_ => Explain());
             minimal.RegisterValueChangedCallback(_ => Explain());
@@ -146,13 +165,19 @@ namespace DA2.AdventureFramework.Editor
             root.Add(new Button(() =>
             {
                 string parent = folder.value ? AssetDatabase.GetAssetPath(folder.value) : "Assets";
-                var result = GameSetup.CreateBlank(parent, title.value,
+                var result = GameTemplates.Create(parent, title.value, (GameTemplate)template.index,
                     minimal.value ? Setup2DMode.Minimal : Setup2DMode.Manual,
                     menu.index == 0 ? SetupUIMode.Default : SetupUIMode.SelfManaged);
                 if (result.Value && AssetDatabase.Contains(result.Value))
                     game.value = result.Value;
                 if (result.Value)
                     CheckConfig(result.Value);
+                if (result.Status == CommandStatus.PartialSuccess && template.index != 0)
+                {
+                    Show(result, "");
+                    message.text += "\nTemplate incomplete. Repair restores structure only. Open the listed assets to finish manually or create another game.";
+                    return;
+                }
                 Show(result, "Game created. Save → Open Validate Game → Generate Game Catalog → Preview.");
             }) { text = "Create Adventure Game" });
             var header = new VisualElement();
