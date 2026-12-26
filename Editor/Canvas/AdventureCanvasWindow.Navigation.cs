@@ -150,23 +150,28 @@ namespace DA2.AdventureFramework.Editor
 
         static bool Same(string a, string b) => string.Equals(a, b, StringComparison.OrdinalIgnoreCase);
 
-        CanvasResult ResolveTarget(CanvasResult row)
+        CanvasResult ResolveTarget(CanvasResult row, bool verifyClosed = false)
         {
             if (row == null || !workspace || sourceKey != CanvasSearch.Source(workspace) || EditorApplication.isPlayingOrWillChangePlaymode ||
                 AssetDatabase.AssetPathToGUID(row.Path) != row.Guid || !AssetDatabase.LoadAssetAtPath<SceneAsset>(row.Path))
                 return null;
             var live = SceneManager.GetSceneByPath(row.Path);
             bool loaded = SceneCatalog.IsLoadedScene(live);
-            if (!loaded && !visibleRows.Contains(row) && (scan == null || !scan.Current || !scan.Rows.Contains(row)))
-                return null;
+            bool stale = !loaded && !visibleRows.Contains(row) &&
+                (scan == null || !scan.Current || !scan.Rows.Contains(row));
+            if (stale && (!verifyClosed || scan == null || !scan.Current || scan.Running)) return null;
             if (!loaded && !row.IsScene && !row.Managed && row.Global == null && row.ViewKey != null)
                 return null;
             if (!row.IsScene && row.Managed && (!ObjectAuthoring.IsValidId(row.Instance) ||
                 scan?.Rows.Count(r => Same(r.Instance, row.Instance)) > 1 ||
                 (workspace.Game && ObjectAuthoring.ListLoadedIdentities(workspace.Game).Count(i => Same(i.InstanceId, row.Instance)) > 1)))
                 return null;
-            if (!loaded) return row;
-            var rows = CanvasSearch.Read(workspace, live, row.Guid);
+            if (!loaded && !stale) return row;
+            // Hierarchy notifications can invalidate a preview between Locate and Open.
+            // Re-read only the requested scene, then enforce the same identity checks as live data.
+            List<CanvasResult> rows = null;
+            if (loaded) rows = CanvasSearch.Read(workspace, live, row.Guid);
+            else SavedSceneScanner.Inspect(row.Path, false, scene => rows = CanvasSearch.Read(workspace, scene, row.Guid));
             var matches = rows.Where(r => row.IsScene ? r.IsScene : !r.IsScene && (row.Managed ?
                 Same(row.Instance, r.Instance) : !r.Managed && (row.Global != null ? r.Global == row.Global :
                     row.ViewKey != null && row.ViewKey == r.ViewKey))).ToArray();
@@ -272,7 +277,7 @@ namespace DA2.AdventureFramework.Editor
         {
             try
             {
-                if (!detail.Registered || ResolveTarget(detail) == null) { message.text = "Target changed. Refresh and search again."; return; }
+                if (!detail.Registered || ResolveTarget(detail, verifyClosed: true) == null) { message.text = "Target changed. Refresh and search again."; return; }
                 var command = open(detail.Guid);
                 if (command.Status == CommandStatus.Cancelled) return;
                 if (command.Status != CommandStatus.Success) { message.text = command.Diagnostic?.Message ?? command.Status.ToString(); return; }

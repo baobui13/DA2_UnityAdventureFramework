@@ -158,9 +158,10 @@ namespace DA2.AdventureFramework.Editor.Tests
             window.Locate(error);
             for (int i = 0; i < 60 && window.Detail == null; i++) yield return null;
             Assert.That(window.Detail?.Instance, Is.EqualTo(id), window.rootVisualElement.Q<Label>(className: "adventure-message").text);
+            window.Scan.Invalidate(window.Detail.Guid);
             window.OpenDetail(guid => SceneAssetCommands.OpenAdditive(guid));
             garden = UnityEngine.SceneManagement.SceneManager.GetSceneByPath(path);
-            Assert.That(garden.isLoaded, Is.True);
+            Assert.That(garden.isLoaded, Is.True, window.rootVisualElement.Q<Label>(className: "adventure-message").text);
             Assert.That(Selection.activeGameObject.GetComponent<AdventureObjectIdentity>().InstanceId, Is.EqualTo(id));
             Assert.That(window.rootVisualElement.Q("rule-inspector"), Is.Not.Null);
             yield return null;
