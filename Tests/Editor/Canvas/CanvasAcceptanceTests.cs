@@ -609,6 +609,14 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From + delta));
             Assert.That(Visual(outside).To, Is.EqualTo(externalBefore.To));
             Assert.That(Visual(stationary).From, Is.EqualTo(stationaryBefore.From));
+            // Replacing a filter mid-gesture must invalidate cached indices, even on cancel.
+            viewport.SetEdges(new[] { stationary, outside });
+            Send(viewport, EventType.MouseDrag, start + 2 * delta);
+            Assert.That(Visual(outside).From, Is.EqualTo(externalBefore.From + 2 * delta));
+            Assert.That(Visual(stationary).From, Is.EqualTo(stationaryBefore.From));
+            viewport.SetEdges(workspace.PresentationEdges);
+            Send(viewport, EventType.MouseDrag, start + delta);
+            Assert.That(Visual(inside).To, Is.EqualTo(internalBefore.To + delta));
             Assert.That(viewport.PickEdge(viewport.GraphToView(Visual(inside).Point(0.5f))), Is.EqualTo(inside.EdgeId));
             Assert.That(viewport.PickEdge(viewport.GraphToView(Visual(outside).Point(0.5f))), Is.EqualTo(outside.EdgeId));
             Assert.That(kitchen.Layout, Is.EqualTo(original));
@@ -1248,6 +1256,10 @@ namespace DA2.AdventureFramework.Editor.Tests
             {
                 view.SetView(Vector2.zero, scale);
                 Assert.That(button.parent.style.display.value, Is.EqualTo(scale < .75f ? DisplayStyle.None : DisplayStyle.Flex));
+                if (scale < .75f)
+                    Assert.IsNull(view.Q<Button>("indicator-Click"));
+                else
+                    Assert.AreSame(button, view.Q<Button>("indicator-Click"));
                 Assert.That(CanvasViewport.IndicatorSlots(new Vector2(120, 64), scale), Is.Zero);
             }
         }

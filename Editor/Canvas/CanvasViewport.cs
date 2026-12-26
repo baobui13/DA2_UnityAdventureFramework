@@ -149,7 +149,8 @@ namespace DA2.AdventureFramework.Editor
         private readonly List<CardLayout> cardLayouts = new();
         private readonly HashSet<string> selection = new(StringComparer.Ordinal);
         private readonly Dictionary<string, Rect> anchors = new(StringComparer.Ordinal);
-        private readonly HashSet<string> changedAnchors = new(StringComparer.Ordinal);
+        private readonly HashSet<Card> previewCards = new();
+        private readonly List<int> previewEdges = new();
         private readonly List<CanvasEdgeVisual> visuals = new();
         private readonly Dictionary<string, string> proxies = new(StringComparer.Ordinal);
         private readonly Dictionary<string, List<CanvasEdge>> proxyEdges = new(StringComparer.Ordinal);
@@ -566,19 +567,6 @@ namespace DA2.AdventureFramework.Editor
             card.Status = status;
             status.AddToClassList("adventure-node-status");
             element.Add(status);
-            if (node.Kind == CanvasNodeKind.Object && node is ObjectGraphNode)
-            {
-                card.Indicators = new VisualElement();
-                card.Indicators.AddToClassList("adventure-indicators");
-                foreach (string name in CanvasResult.Indicators)
-                {
-                    var button = new Button(() => IndicatorClicked?.Invoke(card.Node.ViewKey, name))
-                        { name = "indicator-" + name };
-                    card.Indicators.Add(button);
-                }
-                element.Add(card.Indicators);
-            }
-
             if (card.HasGrip)
             {
                 var grip = new VisualElement { tooltip = "Resize node", name = "node-resize" };
@@ -626,14 +614,6 @@ namespace DA2.AdventureFramework.Editor
             var note = Workspace && node is SceneNode scene ? Workspace.GetAnnotation(scene.SceneGuid)?.note : null;
             if (!string.IsNullOrEmpty(note)) tooltip += "\n" + note;
             card.Element.tooltip = tooltip;
-            if (card.Indicators != null && row != null)
-                for (int i = 0; i < CanvasResult.Indicators.Length; i++)
-                {
-                    var button = (Button)card.Indicators[i];
-                    string name = CanvasResult.Indicators[i];
-                    button.text = $"{name} {row.Indicator(name)}";
-                    button.tooltip = tooltip;
-                }
             Density(card);
             if (card.Title.tooltip != tooltip)
                 card.Title.tooltip = tooltip;
@@ -662,11 +642,36 @@ namespace DA2.AdventureFramework.Editor
                     $"{row.Registration} · {errors}";
             }
             card.Status.style.display = (row == null || body && row.IsScene && size.y >= 72) ? DisplayStyle.Flex : DisplayStyle.None;
-            if (card.Indicators == null) return;
-            int slots = row == null ? 0 : IndicatorSlots(size, zoom);
-            card.Indicators.style.display = slots > 0 ? DisplayStyle.Flex : DisplayStyle.None;
-            for (int i = 0; i < card.Indicators.childCount; i++)
-                card.Indicators[i].style.display = i < slots ? DisplayStyle.Flex : DisplayStyle.None;
+            if (card.Node is not ObjectGraphNode) return;
+            int slots = row == null ? 0 : Math.Min(CanvasResult.Indicators.Length, IndicatorSlots(size, zoom));
+            if (slots == 0)
+            {
+                if (card.Indicators != null)
+                {
+                    card.Indicators.style.display = DisplayStyle.None;
+                    card.Indicators.RemoveFromHierarchy();
+                }
+                return;
+            }
+            if (card.Indicators == null)
+            {
+                card.Indicators = new VisualElement();
+                card.Indicators.AddToClassList("adventure-indicators");
+            }
+            if (card.Indicators.parent == null)
+                card.Element.Insert(card.Element.childCount - (card.HasGrip ? 1 : 0), card.Indicators);
+            card.Indicators.style.display = DisplayStyle.Flex;
+            for (int i = 0; i < CanvasResult.Indicators.Length; i++)
+            {
+                string name = CanvasResult.Indicators[i];
+                if (i == card.Indicators.childCount)
+                    card.Indicators.Add(new Button(() => IndicatorClicked?.Invoke(card.Node.ViewKey, name))
+                        { name = "indicator-" + name });
+                var button = (Button)card.Indicators[i];
+                button.text = $"{name} {row.Indicator(name)}";
+                button.tooltip = card.Element.tooltip;
+                button.style.display = i < slots ? DisplayStyle.Flex : DisplayStyle.None;
+            }
         }
 
         public void SetSelection(string key)
@@ -895,6 +900,7 @@ namespace DA2.AdventureFramework.Editor
                 : cards.Values.Where(item => selection.Contains(item.Node.ViewKey) && item.Node.CanEditLayout && (!Workspace || !Workspace.IsLocked(item.Node.NodeId))
                     && (item.Parent == null || !selection.Contains(item.Parent.Node.ViewKey)))
                     .Select(item => (item, item.Display, item.Parent?.Display ?? default)).ToArray();
+            PreparePreviewEdges();
         }
 
         private void Begin(PointerDownEvent evt, Gesture kind)
@@ -1084,6 +1090,8 @@ namespace DA2.AdventureFramework.Editor
                 resizedFrames.Clear();
                 UpdatePreviewEdges();
             }
+            previewCards.Clear();
+            previewEdges.Clear();
         }
 
         private static Rect Bounds(Vector2 a, Vector2 b)
@@ -1148,6 +1156,7 @@ namespace DA2.AdventureFramework.Editor
             edges = projectedEdges;
             hoverPoint = Vector2.negativeInfinity;
             RebuildEdges();
+            if (gesture is Gesture.Move or Gesture.Resize) PreparePreviewEdges();
             BuildProxyButtons();
         }
 
@@ -1197,35 +1206,46 @@ namespace DA2.AdventureFramework.Editor
             }
         }
 
+        // The set of endpoints stays fixed until release, cancellation or a new projection.
+        private void PreparePreviewEdges()
+        {
+            previewCards.Clear();
+            previewEdges.Clear();
+            foreach (var (card, _, _) in moving)
+            {
+                previewCards.Add(card);
+                // Child layout changes can also resize the scene frame.
+                if (card.Parent != null) previewCards.Add(card.Parent);
+            }
+            if (gesture == Gesture.Move)
+                foreach (var card in cardOrder)
+                    if (card.Parent != null && selection.Contains(card.Parent.Node.ViewKey))
+                        previewCards.Add(card);
+
+            var ids = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var card in previewCards)
+                if (!card.Node.HasWarning && !string.IsNullOrEmpty(card.Node.NodeId)) ids.Add(card.Node.NodeId);
+
+            // Keep draw order so each dirty mesh is marked once, even for multi-selection.
+            for (int i = 0; i < visuals.Count; i++)
+            {
+                var visual = visuals[i];
+                if (ids.Contains(visual.FromProxy ?? visual.Edge.From.NodeId) ||
+                    ids.Contains(visual.ToProxy ?? visual.Edge.To.NodeId))
+                    previewEdges.Add(i);
+            }
+        }
+
         private void UpdatePreviewEdges()
         {
-            // A gesture only changes geometry. The visible endpoints and proxy mappings stay fixed.
-            changedAnchors.Clear();
-            foreach (var card in cards.Values)
-            {
-                string id = card.Node.NodeId;
-                if (string.IsNullOrEmpty(id) || card.Node.HasWarning || !anchors.TryGetValue(id, out var previous))
-                    continue;
-                var bounds = card.World;
-                if (previous.Equals(bounds))
-                    continue;
-                anchors[id] = bounds;
-                changedAnchors.Add(id);
-            }
-            if (changedAnchors.Count == 0)
-                return;
-
+            foreach (var card in previewCards)
+                if (!card.Node.HasWarning && !string.IsNullOrEmpty(card.Node.NodeId))
+                    anchors[card.Node.NodeId] = card.World;
             int dirtyMesh = -1;
-            for (int index = 0; index < visuals.Count; index++)
-            {
-                var previous = visuals[index];
-                var edge = previous.Edge;
-                if (!changedAnchors.Contains(previous.FromProxy ?? edge.From.NodeId) &&
-                    !changedAnchors.Contains(previous.ToProxy ?? edge.To.NodeId))
-                    continue;
-                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual, RequireBothEndpoints) && UpdateEdgeVisual(index, visual))
+            foreach (int index in previewEdges)
+                if (CanvasEdgeVisual.TryProject(visuals[index].Edge, anchors, proxies, out var visual, RequireBothEndpoints) &&
+                    UpdateEdgeVisual(index, visual))
                     RepaintChangedEdgeMesh(index, ref dirtyMesh);
-            }
         }
 
         private bool UpdateEdgeVisual(int index, CanvasEdgeVisual visual)
