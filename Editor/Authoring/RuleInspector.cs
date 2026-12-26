@@ -40,7 +40,7 @@ namespace DA2.AdventureFramework.Editor
                     int ruleIndex = r;
                     var rule = At(rules, r);
                     string ruleId = rule.FindPropertyRelative("ruleId").stringValue;
-                    var panel = new Foldout { text = $"Rule {r + 1}" };
+                    var panel = new Foldout { name = "canvas-rule", text = $"Rule {r + 1}", userData = ruleId };
                     triggerPanel.Add(panel);
                     if (!string.IsNullOrEmpty(focusRule))
                     {
@@ -119,7 +119,8 @@ namespace DA2.AdventureFramework.Editor
                     {
                         int actionIndex = a;
                         var action = At(actions, a);
-                        var actionPanel = new Foldout { text = $"Action {a + 1}" };
+                        var actionPanel = new Foldout { text = $"Action {a + 1}",
+                            userData = (ruleId, action.FindPropertyRelative("actionId").stringValue) };
                         panel.Add(actionPanel);
                         var kind = (ActionKind)action.FindPropertyRelative("kind").intValue;
                         var choose = new EnumField("Action", kind);

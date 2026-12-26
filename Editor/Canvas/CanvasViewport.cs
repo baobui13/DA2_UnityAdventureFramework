@@ -37,6 +37,8 @@ namespace DA2.AdventureFramework.Editor
 
     internal sealed class CanvasViewport : VisualElement
     {
+        internal IReadOnlyDictionary<string, CanvasResult> Summaries = new Dictionary<string, CanvasResult>();
+        internal event Action<string, string> IndicatorClicked;
         private enum Gesture { None, Pan, Move, Resize, Marquee }
 
         private sealed class Card
@@ -44,7 +46,9 @@ namespace DA2.AdventureFramework.Editor
             public ICanvasNode Node;
             public VisualElement Element;
             public Label Title;
-            public Label Status;
+            public Label Status, Badge;
+            public VisualElement Indicators;
+            public CanvasResult Summary;
             public Card Parent;
             public Rect Display;
             public Rect Minimum;
@@ -117,6 +121,7 @@ namespace DA2.AdventureFramework.Editor
         private bool space;
         private bool extendMarquee;
         private Vector2 pan;
+        private bool dense = true;
         private float zoom = 1f;
 
         internal event Action<string> SelectionChanged;
@@ -128,6 +133,7 @@ namespace DA2.AdventureFramework.Editor
         internal event Action<float> ZoomChanged;
         internal event Action<Vector2, float> ViewCommitted;
 
+        internal bool RequireBothEndpoints { get; set; }
         internal bool Snap { get; set; }
         internal bool IsGesturing => gesture != Gesture.None;
         internal IReadOnlyList<CanvasEdgeVisual> EdgeVisuals => visuals;
@@ -307,6 +313,9 @@ namespace DA2.AdventureFramework.Editor
             title.AddToClassList("adventure-node-title");
             title.RegisterCallback<PointerDownEvent>(evt => StartNodeGesture(evt, card, false));
             header.Add(title);
+            card.Badge = new Label { pickingMode = PickingMode.Ignore };
+            card.Badge.AddToClassList("adventure-badge");
+            header.Add(card.Badge);
             if (card.HasToggle)
             {
                 header.Add(new Button(() => toggleScene(card.Node.ViewKey)) { text = layout.Expanded ? "−" : "+",
@@ -318,6 +327,18 @@ namespace DA2.AdventureFramework.Editor
             card.Status = status;
             status.AddToClassList("adventure-node-status");
             element.Add(status);
+            if (node.Kind == CanvasNodeKind.Object && node is ObjectGraphNode)
+            {
+                card.Indicators = new VisualElement();
+                card.Indicators.AddToClassList("adventure-indicators");
+                foreach (string name in CanvasResult.Indicators)
+                {
+                    var button = new Button(() => IndicatorClicked?.Invoke(card.Node.ViewKey, name))
+                        { name = "indicator-" + name };
+                    card.Indicators.Add(button);
+                }
+                element.Add(card.Indicators);
+            }
 
             if (card.HasGrip)
             {
@@ -349,7 +370,7 @@ namespace DA2.AdventureFramework.Editor
             cardOrder.Add(card);
         }
 
-        private static void RefreshCard(Card card, CardLayout layout)
+        private void RefreshCard(Card card, CardLayout layout)
         {
             var node = layout.Node;
             card.Node = node;
@@ -359,11 +380,51 @@ namespace DA2.AdventureFramework.Editor
             if (!card.Display.Equals(layout.Bounds))
                 ApplyLayout(card, layout.Bounds);
             card.Title.text = node.Title;
-            string tooltip = node.Tooltip;
+            card.Summary = null;
+            if (node is SceneNode or ObjectGraphNode) Summaries.TryGetValue(node.ViewKey, out card.Summary);
+            var row = card.Summary;
+            string tooltip = row == null ? node.Tooltip : node.Tooltip + "\n" + row.Summary;
+            card.Element.tooltip = tooltip;
+            if (card.Indicators != null && row != null)
+                for (int i = 0; i < CanvasResult.Indicators.Length; i++)
+                {
+                    var button = (Button)card.Indicators[i];
+                    string name = CanvasResult.Indicators[i];
+                    button.text = $"{name} {row.Indicator(name)}";
+                    button.tooltip = tooltip;
+                }
+            Density(card);
             if (card.Title.tooltip != tooltip)
                 card.Title.tooltip = tooltip;
-            card.Status.text = node.Subtitle;
+            card.Status.text = row?.IsScene == true ? row.SceneInfo : node.Subtitle;
             card.Status.EnableInClassList("adventure-warning", node.HasWarning);
+        }
+
+        internal static int IndicatorSlots(Vector2 size, float scale) => scale < .75f ? 0 :
+            Mathf.Max(0, Mathf.FloorToInt((size.y - 52) / 19)) * Mathf.Max(0, Mathf.FloorToInt((size.x - 16) / 102));
+
+        void Density(Card card)
+        {
+            var row = card.Summary;
+            var size = card.Display.size;
+            bool body = zoom >= .75f && (card.Expanded || card.Node.Kind == CanvasNodeKind.Object);
+            card.Badge.style.display = row == null ? DisplayStyle.None : DisplayStyle.Flex;
+            if (row != null)
+            {
+                string errors = row.Errors switch
+                {
+                    "Not validated" => "E?", "Out of date" => "Old", "Unread" => "?", _ => $"E{row.ErrorIds.Count}"
+                };
+                string registration = row.Unread && !row.IsScene ? "?" : row.ValidRegistration ? "Reg" : row.Managed ? "ID!" : "Unreg";
+                card.Badge.text = size.x < 180 ? $"{registration} {errors}" :
+                    $"{row.Registration} · {errors}";
+            }
+            card.Status.style.display = (row == null || body && row.IsScene && size.y >= 72) ? DisplayStyle.Flex : DisplayStyle.None;
+            if (card.Indicators == null) return;
+            int slots = row == null ? 0 : IndicatorSlots(size, zoom);
+            card.Indicators.style.display = slots > 0 ? DisplayStyle.Flex : DisplayStyle.None;
+            for (int i = 0; i < card.Indicators.childCount; i++)
+                card.Indicators[i].style.display = i < slots ? DisplayStyle.Flex : DisplayStyle.None;
         }
 
         public void SetSelection(string key)
@@ -806,6 +867,11 @@ namespace DA2.AdventureFramework.Editor
             content.style.translate = new Translate(pan.x, pan.y);
             content.style.scale = new Scale(new Vector3(zoom, zoom, 1));
             MarkDirtyRepaint();
+            if (dense != (zoom >= .75f))
+            {
+                dense = zoom >= .75f;
+                foreach (var card in cardOrder) Density(card);
+            }
             ZoomChanged?.Invoke(zoom);
         }
 
@@ -819,7 +885,7 @@ namespace DA2.AdventureFramework.Editor
             int dirtyMesh = -1;
             foreach (var edge in edges)
             {
-                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual))
+                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual, RequireBothEndpoints))
                 {
                     if (index == visuals.Count)
                     {
@@ -881,7 +947,7 @@ namespace DA2.AdventureFramework.Editor
                 if (!changedAnchors.Contains(previous.FromProxy ?? edge.From.NodeId) &&
                     !changedAnchors.Contains(previous.ToProxy ?? edge.To.NodeId))
                     continue;
-                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual) && UpdateEdgeVisual(index, visual))
+                if (CanvasEdgeVisual.TryProject(edge, anchors, proxies, out var visual, RequireBothEndpoints) && UpdateEdgeVisual(index, visual))
                     RepaintChangedEdgeMesh(index, ref dirtyMesh);
             }
         }
@@ -1031,9 +1097,11 @@ namespace DA2.AdventureFramework.Editor
             painter.Stroke();
         }
 
-        private static void ApplyLayout(Card card, Rect rect)
+        private void ApplyLayout(Card card, Rect rect)
         {
+            bool resized = card.Display.size != rect.size;
             card.Display = rect;
+            if (resized && card.Node != null) Density(card);
             card.Element.style.translate = StyleKeyword.None;
             ApplyRect(card.Element, rect);
         }

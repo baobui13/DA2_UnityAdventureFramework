@@ -13,7 +13,27 @@ namespace DA2.AdventureFramework.Editor
         internal string Guid, SceneId, Path, Title, Hierarchy, Instance, Global, ViewKey, NodeId, LayoutId;
         internal string Prefab, PrefabGuid, State;
         internal bool Registered, Live, Managed, Animator, IsScene;
-        internal int Order;
+        internal int Order, Count;
+        internal bool Dirty, Entry, Unread, ValidRegistration;
+        internal string Errors;
+        internal readonly HashSet<int> ErrorIds = new();
+        internal readonly HashSet<int> DirectErrors = new();
+        internal readonly List<(string Rule, string Action, string Cue)> Audio = new();
+        internal string Registration => Unread && !IsScene ? "Unread" : ValidRegistration ? "Registered" : Managed ? "ID conflict" : "Unregistered";
+        internal string SceneInfo => $"{(Entry ? "Entry · " : "")}{(Live ? "Open" : "Closed")}{(Dirty ? " · Dirty" : "")} · " +
+            (Unread ? "Unread" : $"{Count} objects");
+        internal string Indicator(string name) => Unread ? "Unread" : name switch
+        {
+            "State" => string.IsNullOrEmpty(State) ? "Missing" : State,
+            "Animator" => Animator ? "Yes" : "No",
+            "PlayAudio" => Audio.Count.ToString(),
+            _ => Triggers.Contains(name) ? "Yes" : "No"
+        };
+        internal static readonly string[] Indicators = { "Click", "UseItem", "State", "Animator", "PlayAudio" };
+        internal string Summary => $"{(Unread ? "Unread" : Live ? "Live" : "Saved")} · {Registration} · {Errors}\n{Path} · {SceneId}\n{Guid}\n" +
+            (IsScene ? SceneInfo : $"{Hierarchy} · {Instance}\n{Prefab}\n" +
+                string.Join(" · ", Indicators.Select(i => $"{i}: {Indicator(i)}")) +
+                (Audio.Count > 0 ? "\n" + string.Join(", ", Audio.Select(a => a.Cue)) : ""));
         internal readonly List<string> Actions = new(), Cues = new(), Triggers = new();
         internal readonly List<(string Asset, string Set, string Owner, string Rule)> Rules = new();
         internal string Key => IsScene ? Guid : $"{Guid}/{Instance}/{Global ?? ViewKey ?? Order.ToString()}";
@@ -133,6 +153,8 @@ namespace DA2.AdventureFramework.Editor
                 Registered = id.IsValid, Live = live };
             var parent = Row();
             parent.IsScene = true;
+            parent.Entry = game && id.IsValid && game.EntrySceneId == id;
+            parent.Dirty = live && scene.isDirty;
             parent.Title = scene.name;
             parent.Hierarchy = scene.path;
             parent.NodeId = w.Find(guid)?.NodeId;
@@ -152,7 +174,7 @@ namespace DA2.AdventureFramework.Editor
                 row.Managed = identity;
                 row.Instance = identity ? identity.InstanceId : null;
                 row.State = identity ? identity.AuthoredDefaults.State.ToString() : null;
-                row.Animator = item.GetComponentInChildren<Animator>(true);
+                row.Animator = item.GetComponent<Animator>();
                 var global = GlobalObjectId.GetGlobalObjectIdSlow(item);
                 if (global.targetObjectId != 0 && global.assetGUID.ToString() == guid) row.Global = global.ToString();
                 if (live) row.ViewKey = item.GetInstanceID().ToString();
@@ -167,6 +189,37 @@ namespace DA2.AdventureFramework.Editor
                         if (binding.RuleSet) CaptureRules(row, binding.RuleSet, game, animations);
             }
             return rows;
+        }
+
+        internal static void Summarize(List<CanvasResult> rows, ValidationReport report, bool outdated)
+        {
+            var parents = rows.Where(r => r.IsScene).ToDictionary(r => r.Guid);
+            var identities = rows.Where(r => r.Managed).ToLookup(r => r.Instance, StringComparer.OrdinalIgnoreCase);
+            foreach (var row in rows)
+            {
+                row.Count = 0;
+                row.ErrorIds.Clear();
+                row.DirectErrors.Clear();
+                row.ValidRegistration = row.IsScene ? row.Registered :
+                    !row.Unread && ObjectAuthoring.IsValidId(row.Instance) && identities[row.Instance].Count() == 1;
+            }
+            foreach (var child in rows.Where(r => !r.IsScene)) parents[child.Guid].Count++;
+            if (report != null && !outdated)
+            {
+                var issues = report.Diagnostics;
+                for (int i = 0; i < issues.Count; i++)
+                {
+                    if (issues[i].Severity != AdventureSeverity.Error) continue;
+                    var owner = AdventureCanvasWindow.ResolveDiagnostic(issues[i], rows);
+                    if (owner == null) continue;
+                    owner.DirectErrors.Add(i);
+                    owner.ErrorIds.Add(i);
+                    parents[owner.Guid].ErrorIds.Add(i);
+                }
+            }
+            foreach (var row in rows)
+                row.Errors = report == null ? "Not validated" : outdated ? "Out of date" :
+                    row.Unread && row.ErrorIds.Count == 0 ? "Unread" : $"{row.ErrorIds.Count} errors";
         }
 
         static void CaptureRules(CanvasResult row, ObjectRuleSet set, GameConfig game,
@@ -195,6 +248,7 @@ namespace DA2.AdventureFramework.Editor
                         }
                         if (action.Kind != ActionKind.PlayAudio) continue;
                         string key = action.Args.Operand;
+                        row.Audio.Add((rule.RuleId, action.ActionId, key));
                         row.Cues.Add(key);
                         var audio = game && game.ContentConfig ? game.ContentConfig.Audio : null;
                         var clip = audio ? audio.Cues.FirstOrDefault(c => c != null && c.CueId == key)?.Clip : null;

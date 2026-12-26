@@ -142,3 +142,28 @@
 .adventure-edge-selected {
     border-color: #ffd582;
 }
+
+.adventure-badge {
+    align-self: center;
+    font-size: 10px;
+    margin-right: 3px;
+    flex-shrink: 0;
+}
+
+.adventure-indicators {
+    flex-direction: row;
+    flex-wrap: wrap;
+    margin-left: 6px;
+    margin-right: 6px;
+}
+
+.adventure-indicators > Button {
+    width: 100px;
+    height: 19px;
+    margin: 0 1px;
+    padding: 0 2px;
+    font-size: 10px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}

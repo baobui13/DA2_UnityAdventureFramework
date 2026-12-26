@@ -30,7 +30,8 @@ namespace DA2.AdventureFramework.Editor
         {
             internal Vector2 Pan, Scroll;
             internal float Scale;
-            internal string[] Selection;
+            internal string[] Selection, Retained;
+            internal Filters Filters;
             internal string Query, Scene, Child, Edge;
             internal HashSet<string> Proxies;
             internal bool Whole, Report, Editing;
@@ -55,6 +56,7 @@ namespace DA2.AdventureFramework.Editor
 
         Location Capture() => new()
         {
+            Filters = filters, Retained = retainedSelection,
             Pan = viewport.GraphToView(Vector2.zero), Scale = viewport.Scale, Selection = viewport.Selection.ToArray(),
             Editing = editing, Report = showingReport, Rule = focusedRule, Query = search.value, Whole = whole, Page = page, Scroll = ((ScrollView)inspector).scrollOffset,
             Scene = selectedGuid, Child = selectedObjectKey, Edge = selectedEdgeId, Proxies = proxyEdgeIds, Detail = detail
@@ -78,6 +80,8 @@ namespace DA2.AdventureFramework.Editor
 
         void Restore(Location state)
         {
+            filters = state.Filters;
+            retainedSelection = state.Retained;
             showingReport = state.Report && Report != null;
             editing = state.Editing;
             focusedRule = state.Rule;
@@ -128,8 +132,8 @@ namespace DA2.AdventureFramework.Editor
             if (detail == null) return;
             string guid = detail.Guid;
             var scene = workspace.Find(guid);
-            if (scene != null && !workspace.IsHidden(guid) && (detail.IsScene ||
-                (objectGroups.TryGetValue(guid, out var nodes) && nodes.Any(n => n.ViewKey == detail.ViewKey && n.Target)))) return;
+            if (scene != null && !workspace.IsHidden(guid) && Included(guid) && (detail.IsScene ||
+                (detail.ViewKey != null && Included(detail.ViewKey) && objectGroups.TryGetValue(guid, out var nodes) && nodes.Any(n => n.ViewKey == detail.ViewKey && n.Target)))) return;
             float right = workspace.Nodes.Select(n => n.Layout.xMax).DefaultIfEmpty().Max();
             parent = new TemporaryCard { Title = System.IO.Path.GetFileNameWithoutExtension(detail.Path),
                 ViewKey = guid, NodeId = scene?.NodeId ?? guid, Kind = CanvasNodeKind.Scene,

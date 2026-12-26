@@ -497,3 +497,161 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
     {
     }
 }
+
+namespace DA2.AdventureFramework.Editor.Tests
+{
+    internal sealed class CanvasSummaryTests : CanvasFixture
+    {
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator IndicatorRefreshOpensAudioActionOnce()
+        {
+            workspace.SetCollapsed(workspace.Find(GuidOf(garden)), false);
+            var set = Rules(door, "Audio");
+            RuleAuthoring.Edit(set, "Add second rule", triggers =>
+                RuleAuthoring.AddRule(triggers.GetArrayElementAtIndex(0).FindPropertyRelative("rules")));
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.ShowUtility();
+            try
+            {
+                yield return null;
+                yield return null;
+                var view = window.rootVisualElement.Q<CanvasViewport>();
+                int calls = 0;
+                view.IndicatorClicked += (_, _) => calls++;
+                window.ValidatePreview();
+                var button = view.Query<Button>("indicator-PlayAudio").ToList().Single(b => b.text == "PlayAudio 1");
+                using var evt = NavigationSubmitEvent.GetPooled();
+                evt.target = button;
+                button.SendEvent(evt);
+                Assert.That(calls, Is.EqualTo(1));
+                Assert.That(window.rootVisualElement.Query<Foldout>().ToList()
+                    .Any(f => Equals(f.userData, ("shared", "audio")) && f.value));
+                Assert.That(view.IsGesturing, Is.False);
+                var click = button.parent.Q<Button>("indicator-Click");
+                using var choose = NavigationSubmitEvent.GetPooled();
+                choose.target = click;
+                click.SendEvent(choose);
+                Assert.That(window.rootVisualElement.Query<Button>("indicator-target").ToList().Count, Is.EqualTo(2));
+            }
+            finally { window.Close(); }
+        }
+
+        [Test]
+        public void EntryCountsAndReportRowsSurviveRefreshUndoAndReopen()
+        {
+            string path = garden.path, guid = GuidOf(garden);
+            var registration = game.Scenes.Single(s => s.UnityGuid == guid);
+            game.RemoveScene(registration);
+            game.AssignInitialEntry(registration);
+            var rows = CanvasSearch.Read(workspace, garden, guid);
+            var parent = rows[0];
+            var child = rows.Single(r => r.Instance == door.InstanceId);
+            Assert.That(parent.Entry && parent.Live && parent.Registered, Is.True);
+            var report = new ValidationReport(game.GameId);
+            report.Error("SCENE", "Scene", parent.SceneId, path, "Parent");
+            report.Error("OBJECT", "Object", child.Instance, path, "Child");
+            report.Add(new AdventureDiagnostic("WARN", AdventureSeverity.Warning, "Warning",
+                game.GameId, "Object", child.Instance, path));
+            for (int i = 0; i < 2; i++)
+            {
+                CanvasSearch.Summarize(rows, report, false);
+                Assert.That(parent.DirectErrors.Count, Is.EqualTo(1));
+                Assert.That(child.ErrorIds.Count, Is.EqualTo(1));
+                Assert.That(parent.ErrorIds.Count, Is.EqualTo(2));
+            }
+            int count = parent.Count;
+            Undo.IncrementCurrentGroup();
+            var extra = AddChild(door.transform.parent, "Extra");
+            Undo.RegisterCreatedObjectUndo(extra, "Add extra");
+            Assert.That(CanvasSearch.Read(workspace, garden, guid).Count, Is.EqualTo(count + 2));
+            Undo.PerformUndo();
+            Assert.That(CanvasSearch.Read(workspace, garden, guid).Count, Is.EqualTo(count + 1));
+            UnityEditor.SceneManagement.EditorSceneManager.CloseScene(garden, true);
+            var closed = Scan().Rows.Where(r => r.Guid == guid).ToList();
+            CanvasSearch.Summarize(closed, report, false);
+            Assert.That(closed[0].Live, Is.False);
+            Assert.That(closed[0].Count, Is.EqualTo(count));
+            Assert.That(closed[0].ErrorIds.Count, Is.EqualTo(2));
+            garden = UnityEditor.SceneManagement.EditorSceneManager.OpenScene(path,
+                UnityEditor.SceneManagement.OpenSceneMode.Additive);
+            Assert.That(CanvasSearch.Read(workspace, garden, guid)[0].Live);
+        }
+
+        [Test]
+        public void EmptyUseItemBindingIsDistinctFromHavingRules()
+        {
+            var set = Rules(door, "UseItem");
+            var serialized = new SerializedObject(set);
+            var binding = serialized.FindProperty("triggerBindings").GetArrayElementAtIndex(0);
+            binding.FindPropertyRelative("trigger").intValue = (int)InteractionTrigger.UseItem;
+            binding.FindPropertyRelative("rules").ClearArray();
+            serialized.ApplyModifiedProperties();
+            var rows = CanvasSearch.Read(workspace, garden, GuidOf(garden));
+            var row = rows.Single(r => r.Instance == door.InstanceId);
+            Assert.That(row.Triggers, Is.EquivalentTo(new[] { "UseItem" }));
+            Assert.That(row.Rules, Is.Empty);
+            Assert.That(row.Audio, Is.Empty);
+            Assert.That(row.State, Is.EqualTo(door.AuthoredDefaults.State.ToString()));
+            rows.Add(new CanvasResult { Guid = row.Guid, Managed = true, Instance = row.Instance.ToUpperInvariant() });
+            CanvasSearch.Summarize(rows, null, false);
+            Assert.That(row.ValidRegistration, Is.False);
+        }
+
+        [Test]
+        public void LiveSummaryUsesOwnAnimatorBindingsAndAudioBeforeSearch()
+        {
+            var guid = GuidOf(garden);
+            CanvasResult Read() => CanvasSearch.Read(workspace, garden, guid).Single(r => r.Instance == door.InstanceId);
+            AddChild(door.transform, "Child").AddComponent<Animator>();
+            door.gameObject.AddComponent<AudioSource>();
+            var before = Read();
+            Assert.That(before.Animator, Is.False);
+            Assert.That(before.Audio, Is.Empty);
+            Assert.That(before.Triggers, Is.Empty);
+            door.gameObject.AddComponent<Animator>();
+            Rules(door, "Summary");
+            var rows = CanvasSearch.Read(workspace, garden, guid);
+            CanvasSearch.Summarize(rows, null, false);
+            var row = rows.Single(r => r.Instance == door.InstanceId);
+            Assert.That(row.Animator, Is.True);
+            Assert.That(row.Triggers, Does.Contain("Click"));
+            Assert.That(row.Audio.Single().Cue, Is.EqualTo("chime-id"));
+            Assert.That(rows[0].Count, Is.EqualTo(rows.Count - 1));
+            Assert.That(rows[0].Dirty, Is.True);
+            Assert.That(row.Errors, Is.EqualTo("Not validated"));
+            Assert.That(row.ValidRegistration, Is.True);
+            var report = GameValidator.Validate(game);
+            CanvasSearch.Summarize(rows, report, false);
+            Assert.That(rows[0].ErrorIds.IsSupersetOf(row.ErrorIds));
+            CanvasSearch.Summarize(rows, report, true);
+            Assert.That(row.Errors, Is.EqualTo("Out of date"));
+        }
+
+        [Test]
+        public void ReusedCardsRespectDensityAndMinimumSize()
+        {
+            var scene = workspace.Find(GuidOf(garden));
+            workspace.SetCollapsed(scene, false);
+            var view = new CanvasViewport();
+            var rows = CanvasSearch.Read(workspace, garden, scene.SceneGuid);
+            CanvasSearch.Summarize(rows, null, false);
+            var groups = new ObjectCatalog().Project(workspace)
+                .ToDictionary(p => p.Key, p => (IReadOnlyList<ICanvasNode>)p.Value);
+            view.Summaries = rows.ToDictionary(r => r.IsScene ? r.Guid : r.ViewKey);
+            void Draw() => view.SetNodes(new[] { scene }, null, groups, _ => { }, workspace.PresentationEdges,
+                new Dictionary<string, string>());
+            Draw();
+            var button = view.Q<Button>("indicator-Click");
+            Assert.That(button, Is.Not.Null);
+            Draw();
+            Assert.That(view.Q<Button>("indicator-Click"), Is.SameAs(button));
+            foreach (float scale in new[] { .25f, .75f, 1f, 2f })
+            {
+                view.SetView(Vector2.zero, scale);
+                Assert.That(button.parent.style.display.value, Is.EqualTo(scale < .75f ? DisplayStyle.None : DisplayStyle.Flex));
+                Assert.That(CanvasViewport.IndicatorSlots(new Vector2(120, 64), scale), Is.Zero);
+            }
+        }
+    }
+}

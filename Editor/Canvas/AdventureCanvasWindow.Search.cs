@@ -33,16 +33,19 @@ namespace DA2.AdventureFramework.Editor
                 frameButton.enabledSelf ? DropdownMenuAction.Status.Normal : DropdownMenuAction.Status.Disabled);
             more.menu.AppendAction("Frame All", _ => FrameCurrentGraph());
             more.menu.AppendAction("Refresh", _ => Refresh());
+            more.menu.AppendAction("Filters", _ => filterButton.value = !filterButton.value);
+            more.menu.AppendAction("Clear Filters", _ => ClearFilters());
+            more.menu.AppendAction("Validate", _ => ValidatePreview());
             toolbar.Add(more);
             toolbar.RegisterCallback<GeometryChangedEvent>(evt =>
             {
                 if (evt.target != toolbar) return;
-                bool compact = evt.newRect.width < 1080;
+                bool compact = evt.newRect.width < 1220;
                 more.style.display = compact ? DisplayStyle.Flex : DisplayStyle.None;
                 foreach (var control in secondary) control.style.display = compact ? DisplayStyle.None : DisplayStyle.Flex;
                 foreach (var button in toolbar.Children().OfType<ToolbarButton>())
                     if (button.text is "Frame Selection" or "Frame All" or "Refresh")
-                        button.style.display = evt.newRect.width < 760 ? DisplayStyle.None : DisplayStyle.Flex;
+                        button.style.display = evt.newRect.width < 860 ? DisplayStyle.None : DisplayStyle.Flex;
             });
         }
 
@@ -50,6 +53,8 @@ namespace DA2.AdventureFramework.Editor
         {
             sourceKey = CanvasSearch.Source(workspace);
             Report = null;
+            filters = default;
+            retainedSelection = null;
             showingReport = false;
             locating = null;
             focusedRule = null;
@@ -74,44 +79,61 @@ namespace DA2.AdventureFramework.Editor
         void ReadVisible()
         {
             if (sourceKey != CanvasSearch.Source(workspace)) ResetSearch();
-            var previous = visibleRows.Where(r => !r.IsScene && r.NodeId != null).ToLookup(r => (r.Guid, r.NodeId));
-            visibleRows.Clear();
-            foreach (var scene in workspace.Nodes.Where(n => !workspace.IsHidden(n.SceneGuid)))
+            liveRows.Clear();
+            foreach (var scene in workspace.Nodes)
             {
                 var live = SceneManager.GetSceneByPath(scene.AssetPath);
-                var reg = workspace.Game ? workspace.Game.Scenes.FirstOrDefault(r => Same(r?.UnityGuid, scene.SceneGuid)) : null;
-                visibleRows.Add(new CanvasResult { Guid = scene.SceneGuid, SceneId = reg?.SceneId.ToString(),
-                    Path = scene.AssetPath, Hierarchy = scene.AssetPath, Title = scene.Title, NodeId = scene.NodeId,
-                    Registered = reg != null, IsScene = true, Live = SceneCatalog.IsLoadedScene(live) });
-                if (!objectGroups.TryGetValue(scene.SceneGuid, out var nodes)) continue;
-                if (SceneCatalog.IsLoadedScene(live))
-                {
-                    try
-                    {
-                        var rows = CanvasSearch.Read(workspace, live, scene.SceneGuid).Skip(1).ToDictionary(r => r.ViewKey);
-                        foreach (var node in nodes)
-                            if (rows.TryGetValue(node.ViewKey, out var row))
-                            {
-                                row.NodeId = node.NodeId;
-                                visibleRows.Add(row);
-                            }
-                    }
-                    catch (InvalidOperationException ex) { message.text = ex.Message; }
-                }
-                else
-                    foreach (var node in nodes)
-                    {
-                        var cached = previous[(scene.SceneGuid, node.NodeId)].FirstOrDefault();
-                        bool managed = ObjectAuthoring.IsValidId(node.LayoutId);
-                        visibleRows.Add(cached ?? new CanvasResult { Guid = scene.SceneGuid, Path = scene.AssetPath,
-                            SceneId = reg?.SceneId.ToString(), Title = node.Title, Hierarchy = node.Title,
-                            NodeId = node.NodeId, LayoutId = node.LayoutId, Registered = reg != null,
-                            Managed = managed, Instance = managed ? node.LayoutId : null,
-                            Global = node.LayoutId?.StartsWith("unity:", StringComparison.Ordinal) == true
-                                ? node.LayoutId.Substring(6) : null, Order = visibleRows.Count });
-                    }
+                if (!SceneCatalog.IsLoadedScene(live)) continue;
+                try { liveRows.AddRange(CanvasSearch.Read(workspace, live, scene.SceneGuid)); }
+                catch (InvalidOperationException ex) { message.text = ex.Message; }
             }
+            UpdateSummaries();
             if ((locating != null || whole && !showingReport && !string.IsNullOrWhiteSpace(search.value)) && !stopped) BeginScan();
+        }
+
+        readonly List<CanvasResult> liveRows = new();
+        readonly List<CanvasResult> allRows = new();
+        readonly Dictionary<string, CanvasResult> summaries = new();
+
+        void UpdateSummaries()
+        {
+            allRows.Clear();
+            allRows.AddRange(liveRows);
+            var loaded = liveRows.Select(r => r.Guid).ToHashSet();
+            if (scan != null) allRows.AddRange(scan.Rows.Where(r => !loaded.Contains(r.Guid)));
+            var read = allRows.Select(r => r.Guid).ToHashSet();
+            foreach (var scene in workspace.Nodes.Where(n => !read.Contains(n.SceneGuid)))
+            {
+                var reg = workspace.Game ? workspace.Game.Scenes.FirstOrDefault(r => Same(r?.UnityGuid, scene.SceneGuid)) : null;
+                allRows.Add(new CanvasResult { Guid = scene.SceneGuid, SceneId = reg?.SceneId.ToString(),
+                    Path = scene.AssetPath, Hierarchy = scene.AssetPath, Title = scene.Title, NodeId = scene.NodeId,
+                    Entry = reg != null && reg.SceneId == workspace.Game.EntrySceneId,
+                    Registered = reg != null, IsScene = true, Unread = true });
+            }
+            summaries.Clear();
+            foreach (var row in allRows)
+                if (row.IsScene || row.Live) summaries[row.IsScene ? row.Guid : row.ViewKey] = row;
+            var saved = allRows.Where(r => !r.IsScene && !r.Live).ToLookup(r => (r.Guid, r.LayoutId));
+            var projected = objectCatalog.KnownNodes.Where(n => !objectGroups.ContainsKey(n.SceneGuid))
+                .Concat(objectGroups.Values.SelectMany(group => group));
+            foreach (var node in projected)
+            {
+                if (summaries.TryGetValue(node.ViewKey, out var live)) { live.NodeId = node.NodeId; continue; }
+                var row = saved[(node.SceneGuid, node.LayoutId)].FirstOrDefault();
+                if (row == null && summaries.TryGetValue(node.SceneGuid, out var parent) && parent.Unread)
+                {
+                    bool managed = ObjectAuthoring.IsValidId(node.LayoutId);
+                    row = new CanvasResult { Guid = parent.Guid, Path = parent.Path, SceneId = parent.SceneId,
+                        Title = node.Title, Hierarchy = node.Title, NodeId = node.NodeId, LayoutId = node.LayoutId,
+                        Registered = parent.Registered, Managed = managed, Instance = managed ? node.LayoutId : null,
+                        Global = node.LayoutId?.StartsWith("unity:", StringComparison.Ordinal) == true
+                            ? node.LayoutId.Substring(6) : null, Unread = true };
+                    allRows.Add(row);
+                }
+                if (row != null) summaries[node.ViewKey] = row;
+            }
+            CanvasSearch.Summarize(allRows, Report, Outdated);
+            viewport.Summaries = summaries;
         }
 
         internal void ChangeScopeMode(bool value)
@@ -151,7 +173,15 @@ namespace DA2.AdventureFramework.Editor
                 QueueSceneRefresh();
                 return;
             }
-            if (refreshQueued || viewport == null || viewport.IsGesturing) return;
+            if (viewport == null || viewport.IsGesturing || operationDepth != 0) return;
+            // A validation edit may queue a refresh before the next search step.
+            // Drain it once on update even when the window has no repaint pending.
+            if (refreshQueued)
+            {
+                EditorApplication.delayCall -= ProcessRefresh;
+                ProcessRefresh();
+                return;
+            }
             if (pendingNavigation is { } request && viewport.Ready)
                 Navigate(request.Row, request.Rule);
             if (scan == null) return;
@@ -161,6 +191,8 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
             scan.Step();
+            UpdateSummaries();
+            RenderNodes();
             if (!scan.Running && scan.Processed < scan.Total) stopped = true;
             if (locating != null && !scan.Running && !stopped) FinishLocate();
             else if (detail == null) DrawInspector();

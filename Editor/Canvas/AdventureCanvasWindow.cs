@@ -259,13 +259,22 @@ namespace DA2.AdventureFramework.Editor
             scopeMenu.menu.AppendAction("Current Canvas", _ => ChangeScopeMode(false));
             scopeMenu.menu.AppendAction("Whole Workspace", _ => ChangeScopeMode(true));
             toolbar.Add(scopeMenu);
+            var filterBar = FilterBar();
+            filterButton = new ToolbarToggle { text = "Filters (0)", focusable = true };
+            filterBar.style.display = DisplayStyle.None;
+            filterButton.RegisterValueChangedCallback(e =>
+                filterBar.style.display = e.newValue ? DisplayStyle.Flex : DisplayStyle.None);
+            toolbar.Add(filterButton);
             toolbar.Add(new ToolbarButton(ValidatePreview) { text = "Validate" });
             AddOverflow(toolbar);
             root.Add(toolbar);
+            root.Add(filterBar);
+            root.Add(filterCount);
 
             var body = new VisualElement();
             body.AddToClassList("adventure-body");
             viewport = new CanvasViewport();
+            viewport.IndicatorClicked += OpenIndicator;
             viewport.Snap = snap.value;
             viewport.RegisterCallback<AttachToPanelEvent>(_ => Subscribe());
             viewport.RegisterCallback<DetachFromPanelEvent>(_ => Unsubscribe());
@@ -547,12 +556,135 @@ namespace DA2.AdventureFramework.Editor
             DrawInspector();
         }
 
+        private struct Filters
+        {
+            internal bool Registered, Rules, Errors;
+            internal string Prefab;
+            internal bool Active => Registered || Rules || Errors || !string.IsNullOrEmpty(Prefab);
+            internal bool Matches(CanvasResult row)
+            {
+                if (row.IsScene && (Rules || Prefab != null)) return false;
+                return (!Registered || row.ValidRegistration) && (!Rules || row.Rules.Count > 0) &&
+                    (Prefab == null || Prefab == row.PrefabGuid) && (!Errors || row.DirectErrors.Count > 0);
+            }
+        }
+
+        private Filters filters;
+        private ToolbarToggle filterButton, registeredFilter, rulesFilter, errorsFilter;
+        private ObjectField prefabFilter;
+        private Label filterCount;
+        private readonly HashSet<string> filteredScenes = new();
+        private readonly HashSet<CanvasResult> matches = new();
+        private string[] retainedSelection;
+
+        private Toolbar FilterBar()
+        {
+            var bar = new Toolbar();
+            ToolbarToggle Toggle(string id, string text)
+            {
+                var toggle = new ToolbarToggle { name = "filter-" + id, text = text };
+                toggle.RegisterValueChangedCallback(_ => ChangeFilters());
+                bar.Add(toggle);
+                return toggle;
+            }
+            registeredFilter = Toggle("registered", "Registered");
+            rulesFilter = Toggle("rules", "Has rules");
+            errorsFilter = Toggle("errors", "Errors");
+            prefabFilter = new ObjectField { name = "filter-prefab", objectType = typeof(GameObject),
+                allowSceneObjects = false, tooltip = "Nearest source prefab", style = { width = 140 } };
+            prefabFilter.RegisterValueChangedCallback(_ => ChangeFilters());
+            bar.Add(new Label("Prefab"));
+            bar.Add(prefabFilter);
+            bar.Add(new ToolbarButton(ClearFilters) { text = "Clear Filters" });
+            filterCount = new Label { name = "filter-count" };
+            bar.style.flexWrap = Wrap.Wrap;
+            bar.style.height = StyleKeyword.Auto;
+            bar.SetEnabled(workspace);
+            return bar;
+        }
+
+        private void ChangeFilters()
+        {
+            if (viewport.IsGesturing) { SyncFilters(); return; }
+            var next = new Filters { Registered = registeredFilter.value, Rules = rulesFilter.value,
+                Errors = errorsFilter.value && Report != null && !Outdated,
+                Prefab = prefabFilter.value ? AssetDatabase.AssetPathToGUID(AssetDatabase.GetAssetPath(prefabFilter.value)) : null };
+            SetFilters(next);
+        }
+
+        internal void ClearFilters() => SetFilters(default);
+
+        private void SetFilters(Filters next)
+        {
+            if (!workspace || viewport.IsGesturing) return;
+            ClearDetail();
+            if (next.Active && retainedSelection == null) retainedSelection = viewport.Selection.ToArray();
+            filters = next;
+            page = 0;
+            RenderNodes();
+            DrawInspector();
+        }
+
+        private void SyncFilters()
+        {
+            bool canFilter = Report != null && !Outdated && workspace && workspace.Game;
+            if (!canFilter) filters.Errors = false;
+            int count = (filters.Registered ? 1 : 0) + (filters.Rules ? 1 : 0) + (filters.Errors ? 1 : 0) +
+                (filters.Prefab == null ? 0 : 1);
+            filterButton.text = $"Filters ({count})";
+            filterCount.style.display = filters.Active ? DisplayStyle.Flex : DisplayStyle.None;
+            registeredFilter.SetValueWithoutNotify(filters.Registered);
+            rulesFilter.SetValueWithoutNotify(filters.Rules);
+            errorsFilter.SetValueWithoutNotify(filters.Errors);
+            errorsFilter.SetEnabled(canFilter);
+            errorsFilter.tooltip = canFilter ? "Current validation errors" : "Validate again to filter errors";
+            prefabFilter.SetValueWithoutNotify(filters.Prefab == null ? null :
+                AssetDatabase.LoadAssetAtPath<GameObject>(AssetDatabase.GUIDToAssetPath(filters.Prefab)));
+        }
+
+        private bool Included(string key) => !filters.Active ||
+            summaries.TryGetValue(key, out var row) && (row.IsScene ? filteredScenes.Contains(row.Guid) : matches.Contains(row));
+
+        private void ProjectFilters()
+        {
+            SyncFilters();
+            matches.Clear();
+            filteredScenes.Clear();
+            int unknown = 0;
+            var scopeIds = workspace.Nodes.Where(n => !workspace.IsHidden(n.SceneGuid)).Select(n => n.SceneGuid).ToHashSet();
+            if (filters.Active)
+                foreach (var row in allRows)
+                {
+                    if (!scopeIds.Contains(row.Guid)) continue;
+                    if (row.Unread)
+                    {
+                        if (!row.IsScene) continue;
+                        unknown++;
+                    }
+                    if (!filters.Matches(row)) continue;
+                    matches.Add(row);
+                    filteredScenes.Add(row.Guid);
+                }
+            filterCount.text = !filters.Active ? "" : (matches.Count == 0 ? "No matches" :
+                $"{matches.Count} match{(matches.Count == 1 ? "" : "es")}") + (unknown > 0 ? $" · {unknown} unread scenes" : "");
+            visibleRows.Clear();
+            foreach (var scene in workspace.Nodes.Where(n => scopeIds.Contains(n.SceneGuid) && Included(n.SceneGuid)))
+            {
+                visibleRows.Add(summaries[scene.SceneGuid]);
+                if (objectGroups.TryGetValue(scene.SceneGuid, out var nodes))
+                    foreach (var node in nodes)
+                        if (Included(node.ViewKey) && summaries.TryGetValue(node.ViewKey, out var row)) visibleRows.Add(row);
+            }
+        }
+
         private void RenderNodes()
         {
+            ProjectFilters();
             TemporaryCards(out var temporary, out var childCard);
             var visible = workspace.Nodes.Where(node => !workspace.IsHidden(node.SceneGuid) &&
-                node.SceneGuid != temporary?.ViewKey).ToArray();
-            var groups = objectGroups.ToDictionary(pair => pair.Key, pair => (IReadOnlyList<ICanvasNode>)pair.Value);
+                Included(node.SceneGuid) && node.SceneGuid != temporary?.ViewKey).ToArray();
+            var groups = objectGroups.ToDictionary(pair => pair.Key, pair => filters.Active ?
+                (IReadOnlyList<ICanvasNode>)pair.Value.Where(n => Included(n.ViewKey)).ToArray() : pair.Value);
             var closed = visible.Where(node => node.Collapsed && node.Status == SceneStatus.Available)
                 .ToDictionary(node => node.SceneGuid, node => node.NodeId);
             var proxies = workspace.ObjectLayouts.Where(child => closed.ContainsKey(child.SceneGuid))
@@ -562,8 +694,19 @@ namespace DA2.AdventureFramework.Editor
             foreach (var node in knownObjects)
                 if (!string.IsNullOrEmpty(node.NodeId) && closed.TryGetValue(node.SceneGuid, out string parent))
                     proxies.TryAdd(node.NodeId, parent);
+            if (filters.Active)
+            {
+                var valid = matches.Where(r => !r.IsScene && r.NodeId != null).Select(r => r.NodeId).ToHashSet();
+                foreach (string key in proxies.Keys.Where(id => !valid.Contains(id)).ToArray()) proxies.Remove(key);
+            }
             gameplayLinks = GameplayLinks.Project(knownObjects, workspace).ToArray();
+            viewport.RequireBothEndpoints = filters.Active;
             viewport.SetNodes(visible, selectedObjectKey ?? selectedGuid, groups, ToggleScene, CanvasLinks().ToArray(), proxies, temporary, childCard);
+            if (detail == null && retainedSelection != null)
+            {
+                viewport.RestoreSelection(retainedSelection, selectedObjectKey ?? selectedGuid);
+                if (!filters.Active) retainedSelection = null;
+            }
             viewport.SetSelectedEdge(selectedEdgeId);
             hiddenMenu.menu.MenuItems().Clear();
             foreach (var guid in workspace.HiddenSceneGuids)
@@ -611,6 +754,7 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
             LeaveResults();
+            retainedSelection = null;
             selectedEdgeId = null;
             proxyEdgeIds = null;
             if (updateViewport)
@@ -646,7 +790,7 @@ namespace DA2.AdventureFramework.Editor
             if (selected)
             {
                 var node = FindObjectNode(selected.GetInstanceID().ToString());
-                if (node != null && node.ViewKey != selectedObjectKey)
+                if (node != null && Included(node.ViewKey) && node.ViewKey != selectedObjectKey)
                 {
                     selectedGuid = node.SceneGuid;
                     selectedObjectKey = node.ViewKey;
@@ -765,6 +909,73 @@ namespace DA2.AdventureFramework.Editor
                     linkSourceId = null;
                     message.text = string.Empty;
                 });
+        }
+
+        private void OpenIndicator(string key, string indicator)
+        {
+            if (detail != null && detail.ViewKey == key)
+            {
+                detail = null;
+                editing = false;
+                focusedRule = null;
+            }
+            SelectNode(key);
+            var node = FindObjectNode(key);
+            if (node == null || !summaries.TryGetValue(key, out var row)) return;
+            if (!node.Target)
+            {
+                Note("Open the scene to configure this object.");
+                return;
+            }
+            if (indicator == "Animator" || indicator == "State")
+            {
+                Component component = indicator == "Animator" ? node.Target.GetComponent<Animator>() : node.Object;
+                if (component)
+                {
+                    Selection.activeObject = component;
+                    EditorGUIUtility.PingObject(component);
+                }
+                else inspector.Insert(0, new Label($"Missing {indicator}. Edit Instance to configure."));
+                return;
+            }
+            var panels = inspector.Query<Foldout>().ToList();
+            var choices = new List<(string Label, Foldout Panel)>();
+            if (indicator == "PlayAudio")
+            {
+                foreach (var audio in row.Audio)
+                {
+                    foreach (var panel in panels.Where(f => Equals(f.userData, (audio.Rule, audio.Action))))
+                        choices.Add(($"{audio.Rule} · {panel.text} · {audio.Cue}", panel));
+                }
+            }
+            else
+                foreach (var binding in panels.Where(f => f.text == indicator))
+                {
+                    var rules = binding.Query<Foldout>().ToList().Where(f => f.name == "canvas-rule").ToArray();
+                    if (rules.Length < 2) choices.Add(($"{indicator} {choices.Count + 1}", binding));
+                    else
+                        foreach (var rule in rules)
+                            choices.Add(($"{indicator} · {rule.text} · {rule.userData}", rule));
+                }
+            void FocusPanel(Foldout panel)
+            {
+                var parent = panel.GetFirstAncestorOfType<Foldout>();
+                while (parent != null)
+                {
+                    parent.value = true;
+                    parent = parent.GetFirstAncestorOfType<Foldout>();
+                }
+                panel.value = true;
+                panel.schedule.Execute(() => panel.GetFirstAncestorOfType<ScrollView>()?.ScrollTo(panel));
+            }
+            ((ScrollView)inspector).scrollOffset = Vector2.zero;
+            if (choices.Count == 1) FocusPanel(choices[0].Panel);
+            else if (choices.Count == 0)
+                inspector.Insert(0, new Label($"{indicator} missing or unavailable. See object settings."));
+            else
+                foreach (var choice in choices)
+                    inspector.Insert(0, new Button(() => FocusPanel(choice.Panel))
+                        { text = choice.Label, tooltip = choice.Label, name = "indicator-target" });
         }
 
         private void DrawObjectInspector(ObjectGraphNode node)
@@ -982,9 +1193,21 @@ namespace DA2.AdventureFramework.Editor
                 DrawEdgesInspector();
                 return;
             }
-            var objectNode = FindObjectNode(selectedObjectKey);
-            if (objectNode != null && objectNode.Target)
+            if (!Included(selectedObjectKey ?? selectedGuid))
             {
+                Note("Selection hidden by filters.");
+                return;
+            }
+            var objectNode = FindObjectNode(selectedObjectKey);
+            if (objectNode != null && (objectNode.Target || objectNode.Unloaded))
+            {
+                if (summaries.TryGetValue(objectNode.ViewKey, out var summary))
+                {
+                    Note(summary.Summary);
+                    foreach (string indicator in CanvasResult.Indicators)
+                        inspector.Add(new Button(() => OpenIndicator(objectNode.ViewKey, indicator))
+                            { text = $"{indicator} · {summary.Indicator(indicator)}" });
+                }
                 DrawObjectInspector(objectNode);
                 return;
             }
@@ -999,6 +1222,7 @@ namespace DA2.AdventureFramework.Editor
             var heading = new Label(node.Title);
             heading.AddToClassList("adventure-inspector-title");
             inspector.Add(heading);
+            if (summaries.TryGetValue(node.SceneGuid, out var info)) Note(info.Summary);
 
             var path = new Label(node.AssetPath);
             path.AddToClassList("adventure-path");

@@ -26,6 +26,8 @@ namespace DA2.AdventureFramework.Editor
             Outdated = false;
             showingReport = true;
             page = 0;
+            UpdateSummaries();
+            RenderNodes();
             DrawInspector();
         }
 
@@ -33,6 +35,7 @@ namespace DA2.AdventureFramework.Editor
         {
             if (Report == null || Outdated) return;
             Outdated = true;
+            if (errorsFilter != null) SyncFilters();
             if (showingReport)
             {
                 pendingNavigation = null;

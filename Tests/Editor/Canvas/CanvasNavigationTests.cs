@@ -36,6 +36,71 @@ namespace DA2.AdventureFramework.Editor.Tests
             window.Repaint();
         }
 
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator FiltersKeepProxiesAndRestoreSelectionAfterBack()
+        {
+            string guid = GuidOf(garden);
+            var parent = workspace.Find(guid);
+            var other = workspace.Find(GuidOf(kitchen));
+            workspace.SetCollapsed(parent, false);
+            workspace.SetCollapsed(other, true);
+            var set = Rules(door, "Audio");
+            var catalog = new ObjectCatalog();
+            var nodes = catalog.Project(workspace)[guid];
+            var source = nodes.Single(n => n.Object == door);
+            var target = catalog.KnownNodes.Single(n => n.SceneGuid == other.SceneGuid && n.Object);
+            var edge = workspace.ConnectPresentation(source, target);
+            Show();
+            yield return null;
+            yield return null;
+            var root = window.rootVisualElement;
+            var view = root.Q<CanvasViewport>();
+            var toggle = root.Query<ToolbarToggle>().ToList().Single(t => t.text == "Filters (0)");
+            toggle.value = true;
+            var errors = root.Q<ToolbarToggle>("filter-errors");
+            var rules = root.Q<ToolbarToggle>("filter-rules");
+            var registered = root.Q<ToolbarToggle>("filter-registered");
+            var prefab = root.Q<ObjectField>("filter-prefab");
+            Assert.That(errors.enabledSelf, Is.False);
+            var saved = EditorJsonUtility.ToJson(workspace);
+            view.SetSelection(source.ViewKey);
+            registered.value = true;
+            prefab.value = AssetDatabase.LoadAssetAtPath<GameObject>(folder + "/Gate.prefab");
+            Assert.That(view.EdgeVisuals.Any(v => v.Edge.EdgeId == edge.EdgeId && v.ToProxy == other.NodeId));
+            rules.value = true;
+            Assert.That(view.EdgeVisuals.Any(v => v.Edge.EdgeId == edge.EdgeId), Is.False);
+            window.ValidatePreview();
+            Assert.That(errors.enabledSelf, Is.True);
+            errors.value = true;
+            Assert.That(root.Q<Label>("filter-count").text, Does.Contain("1 match"));
+            Assert.That(toggle.text, Is.EqualTo("Filters (4)"));
+            RuleAuthoring.Edit(set, "Change rule", triggers => triggers.GetArrayElementAtIndex(0)
+                .FindPropertyRelative("rules").GetArrayElementAtIndex(0).FindPropertyRelative("enabled").boolValue = false);
+            for (int i = 0; i < 30 && errors.enabledSelf; i++) yield return null;
+            Assert.That(window.Outdated, Is.True);
+            Assert.That(errors.enabledSelf, Is.False, "Stale reports must disable Errors");
+            Assert.That(errors.value, Is.False, "Stale reports must clear Errors");
+            Assert.That(toggle.text, Is.EqualTo("Filters (3)"));
+            var search = root.Q<ToolbarSearchField>();
+            search.value = "Door";
+            window.ChangeScopeMode(true);
+            for (int i = 0; i < 60 && (window.Scan.Running || window.Scan.Processed < 2); i++) yield return null;
+            Assert.That(window.Scan.Processed, Is.EqualTo(2), $"Running {window.Scan.Running}, total {window.Scan.Total}, search {search.value}, gesture {view.IsGesturing}");
+            window.Navigate(window.Scan.Rows.Single(r => r.Instance == target.Object.InstanceId));
+            Assert.That(window.Detail, Is.Not.Null);
+            window.Back();
+            Assert.That(search.value, Is.EqualTo("Door"));
+            Assert.That(rules.value && registered.value && prefab.value, Is.True);
+            Assert.That(view.Selection, Does.Contain(source.ViewKey));
+            prefab.value = ObjectAuthoring.CreatePrefab(folder + "/Other.prefab");
+            Assert.That(root.Q<Label>("filter-count").text, Does.Contain("No matches"));
+            Assert.That(view.Selection, Is.Empty);
+            window.ClearFilters();
+            Assert.That(view.Selection, Does.Contain(source.ViewKey));
+            Assert.That(view.EdgeVisuals.Any(v => v.Edge.EdgeId == edge.EdgeId));
+            Assert.That(EditorJsonUtility.ToJson(workspace), Is.EqualTo(saved));
+        }
+
         [UnityTest, Explicit("Run in its own graphics Editor.")]
         public IEnumerator PreviewLocatesRuleSetOpensDoorAndBackKeepsFix()
         {

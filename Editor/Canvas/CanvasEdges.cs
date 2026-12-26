@@ -125,13 +125,13 @@ namespace DA2.AdventureFramework.Editor
         }
 
         public static bool TryProject(CanvasEdge edge, IReadOnlyDictionary<string, Rect> visible,
-            IReadOnlyDictionary<string, string> proxies, out CanvasEdgeVisual visual)
+            IReadOnlyDictionary<string, string> proxies, out CanvasEdgeVisual visual, bool requireBoth = false)
         {
             bool hasFrom = TryAnchor(edge.From, visible, proxies, out var from, out var fromProxy);
             bool hasTo = TryAnchor(edge.To, visible, proxies, out var to, out var toProxy);
             bool sameCollapsedGroup = (fromProxy != null || toProxy != null)
                 && (fromProxy ?? edge.From.NodeId) == (toProxy ?? edge.To.NodeId);
-            if ((!hasFrom && !hasTo) || sameCollapsedGroup)
+            if ((!hasFrom && !hasTo) || sameCollapsedGroup || (requireBoth && (!hasFrom || !hasTo)))
             {
                 visual = default;
                 return false;
