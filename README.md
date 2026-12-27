@@ -50,6 +50,15 @@ To discover the package's Edit Mode tests in a consuming project, add `com.da2.a
 
 ## Author prefabs and scene objects
 
+### Edit directly on the graph
+
+Click **Edit** on a node header or right-click **Edit Node**. One editor opens under the title at a time. **Done** restores the sidebar without changing the saved node size. Use **View → Presentation Mode** to hide the toolbar and sidebar for screenshots. Press **Esc** in the viewport to return.
+
+- **Scene** (blue). Open a registered scene additively, drop a prefab asset into **Prefab** and choose **Add object to scene**. Rename, registration and entry commands use the existing scene tools.
+- **Object** (teal). Select **State** or edit **Default state** and press Enter. **Owner scene** moves a registered object and its children to another open registered scene. Moving checks scene bindings. Rules keep their object identity. Save affected scenes after editing.
+- **Layout links** (blue). Drag the right socket onto another node. Expand **Layout links** to remove a connection. These wires have no gameplay effect.
+- **Gameplay links** (mint). Open **Click** or **UseItem**, expand a condition or action and drag its **Drag to Object** or **Drag to Scene** handle to a compatible node. Use **Clear Link** to review changes. Esc cancels a drag. Gold indicates selection.
+
 Select a Scene Node in the Adventure Canvas and choose **Objects** from its inspector or context menu.
 
 1. Choose **New Prefab** to save an empty prefab under `Assets/`, or use **Browse Prefabs** to select an existing prefab or variant.

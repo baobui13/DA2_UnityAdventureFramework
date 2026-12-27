@@ -51,6 +51,40 @@ namespace DA2.AdventureFramework.Editor.Tests.Canvas
             AssetDatabase.DeleteAsset(folder);
         }
 
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator SocketDragCommitsOnlyOnAnotherCard()
+        {
+            workspace.Reconcile(new FakeSceneCatalog(), "Assets");
+            window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.position = new Rect(20, 20, 1200, 600);
+            window.Bind(workspace, new FakeSceneCatalog());
+            window.ShowUtility();
+            yield return null;
+            yield return null;
+            var view = window.rootVisualElement.Q<CanvasViewport>();
+            view.SetView(Vector2.zero, 1);
+            yield return null;
+            VisualElement Card(string guid) => view.Query<Label>("node-title").ToList()
+                .Single(t => t.parent.parent.userData is SceneNode n && n.SceneGuid == guid).parent.parent;
+            var socket = Card(Kitchen).Q(className: "adventure-out");
+            var start = socket.worldBound.center;
+            var end = Card(Garden).Q<Label>("node-title").worldBound.center;
+            Send(socket, EventType.MouseDown, start);
+            Send(view, EventType.MouseDrag, end);
+            Assert.IsTrue(view.IsGesturing);
+            view.CancelGesture();
+            Assert.IsEmpty(workspace.PresentationEdges);
+            Send(socket, EventType.MouseDown, start);
+            Send(view, EventType.MouseDrag, end);
+            Send(view, EventType.MouseUp, end);
+            Assert.IsFalse(view.IsGesturing);
+            var link = workspace.PresentationEdges.Single();
+            Assert.AreEqual(workspace.Find(Kitchen).NodeId, link.From.NodeId);
+            Assert.AreEqual(workspace.Find(Garden).NodeId, link.To.NodeId);
+            Undo.PerformUndo();
+            Assert.IsEmpty(workspace.PresentationEdges);
+        }
+
         [Test]
         public void PointerCenteredZoomAndPanInvertTheViewportTransform()
         {
@@ -1401,6 +1435,49 @@ namespace DA2.AdventureFramework.Editor.Tests
             Assert.That(rows[0].ErrorIds.IsSupersetOf(row.ErrorIds));
             CanvasSearch.Summarize(rows, report, true);
             Assert.That(row.Errors, Is.EqualTo("Out of date"));
+        }
+
+        [Test]
+        public void NodeStateChangeValidatesAndUndoesWithoutChangingOwner()
+        {
+            string original = door.AuthoredDefaults.State.ToString();
+            string id = door.InstanceId;
+            Assert.Throws<InvalidOperationException>(() => ObjectAuthoring.SetDefaultState(door, game, "  "));
+            Undo.IncrementCurrentGroup();
+            ObjectAuthoring.SetDefaultState(door, game, "  locked  ");
+            Undo.FlushUndoRecordObjects();
+            Assert.AreEqual("locked", door.AuthoredDefaults.State.ToString());
+            Undo.PerformUndo();
+            Assert.AreEqual(original, door.AuthoredDefaults.State.ToString());
+            Assert.AreEqual(id, door.InstanceId);
+            Assert.AreEqual(garden, door.gameObject.scene);
+        }
+
+        [UnityTest, Explicit("Attached graphics Editor")]
+        public IEnumerator NodeEditorExposesOwnerAndPreservesLayout()
+        {
+            var scene = workspace.Find(GuidOf(garden));
+            workspace.SetCollapsed(scene, false);
+            var before = scene.Layout;
+            var window = ScriptableObject.CreateInstance<AdventureCanvasWindow>();
+            window.Bind(workspace, SceneCatalog.Reader);
+            window.ShowUtility();
+            try
+            {
+                yield return null;
+                yield return null;
+                string key = door.gameObject.GetInstanceID().ToString();
+                window.EditNode(key);
+                var root = window.rootVisualElement;
+                Assert.That(root.Q<Button>("node-owner").text, Does.Contain(scene.Title));
+                Assert.AreEqual(door.AuthoredDefaults.State.ToString(), root.Q<TextField>("node-default-state").value);
+                window.EditNode(key);
+                Assert.IsNull(root.Q(className: "adventure-inline"));
+                window.EditNode(scene.SceneGuid);
+                Assert.IsNotNull(root.Q<Button>("node-place"));
+                Assert.AreEqual(before, scene.Layout);
+            }
+            finally { window.Close(); }
         }
 
         [Test]

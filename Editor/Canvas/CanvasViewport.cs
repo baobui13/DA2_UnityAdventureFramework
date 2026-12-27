@@ -107,7 +107,7 @@ namespace DA2.AdventureFramework.Editor
             return scroll;
         }
 
-        private enum Gesture { None, Pan, Move, Resize, Marquee }
+        private enum Gesture { None, Pan, Move, Resize, Marquee, Link }
 
         private sealed class Card
         {
@@ -199,6 +199,29 @@ namespace DA2.AdventureFramework.Editor
         internal event Action<string> EdgeSelected;
         internal event Action<IReadOnlyList<CanvasEdge>> ProxySelected;
         internal event Action<string> NodeActivated;
+        internal event Action<string> EditRequested;
+        internal event Action<ICanvasNode, ICanvasNode> LinkRequested;
+        private ICanvasNode linkSource;
+        private Action<ICanvasNode> ruleDrop;
+
+        internal void BeginRuleLink(PointerDownEvent evt, Action<ICanvasNode> drop)
+        {
+            if (evt.button != 0 || IsGesturing || !SceneAssetCommands.CanEdit) return;
+            ruleDrop = drop;
+            Begin(evt, Gesture.Link);
+            wireEnd = start;
+            wire.MarkDirtyRepaint();
+        }
+        private readonly VisualElement wire = new() { pickingMode = PickingMode.Ignore };
+        private Vector2 wireEnd;
+
+        internal bool TryHeader(string key, out Rect header)
+        {
+            header = default;
+            if (key == null || !cards.TryGetValue(key, out var card)) return false;
+            header = new Rect(GraphToView(card.World.position), new Vector2(card.World.width, 32) * zoom);
+            return true;
+        }
         internal event Action<IReadOnlyList<CanvasLayoutChange>> LayoutCommitted;
         internal event Action<DropdownMenu, ICanvasNode, Vector2> ContextMenuRequested;
         internal event Action<float> ZoomChanged;
@@ -392,6 +415,20 @@ namespace DA2.AdventureFramework.Editor
             marquee.pickingMode = PickingMode.Ignore;
             marquee.style.display = DisplayStyle.None;
             Add(marquee);
+            wire.AddToClassList("adventure-content");
+            wire.generateVisualContent += context =>
+            {
+                if (gesture != Gesture.Link) return;
+                var pen = context.painter2D;
+                pen.strokeColor = ruleDrop != null
+                    ? new Color32(89, 224, 193, 255) : new Color32(142, 167, 255, 255);
+                pen.lineWidth = 3;
+                pen.BeginPath();
+                pen.MoveTo(start);
+                pen.BezierCurveTo(start + Vector2.right * 60, wireEnd - Vector2.right * 60, wireEnd);
+                pen.Stroke();
+            };
+            Add(wire);
             ShowMap = false;
             minimap.SetEnabled(false);
             minimap.style.position = Position.Absolute;
@@ -584,11 +621,40 @@ namespace DA2.AdventureFramework.Editor
                     tooltip = layout.Expanded ? "Collapse scene" : "Expand scene" });
             }
             element.Add(header);
+            if (node is SceneNode or ObjectGraphNode)
+            {
+                card.Badge.pickingMode = PickingMode.Position;
+                card.Badge.tooltip = "Edit node parameters, ownership and links";
+                card.Badge.RegisterCallback<PointerDownEvent>(evt =>
+                {
+                    if (evt.button != 0 || IsGesturing) return;
+                    evt.StopPropagation();
+                    EditRequested?.Invoke(card.Node.ViewKey);
+                });
+            }
 
             var status = new Label();
             card.Status = status;
             status.AddToClassList("adventure-node-status");
             element.Add(status);
+            if (node is SceneNode or ObjectGraphNode)
+            {
+                var input = new VisualElement { pickingMode = PickingMode.Ignore };
+                input.AddToClassList("adventure-in");
+                element.Add(input);
+                var output = new VisualElement { tooltip = "Drag to another node · Layout link only" };
+                output.AddToClassList("adventure-out");
+                output.RegisterCallback<PointerDownEvent>(evt =>
+                {
+                    if (evt.button != 0 || IsGesturing || card.Node.HasWarning ||
+                        EditorApplication.isPlayingOrWillChangePlaymode) return;
+                    linkSource = card.Node;
+                    Begin(evt, Gesture.Link);
+                    wireEnd = start;
+                    wire.MarkDirtyRepaint();
+                });
+                element.Add(output);
+            }
             if (card.HasGrip)
             {
                 var grip = new VisualElement { tooltip = "Resize node", name = "node-resize" };
@@ -633,6 +699,7 @@ namespace DA2.AdventureFramework.Editor
                     scene.SceneId == Workspace.Game.EntrySceneId);
             card.Title.text = (Workspace && Workspace.IsLocked(node.NodeId) ? "[L] " : "") +
                 (entry ? "[Entry] " : "") + node.Title;
+            card.Element.EnableInClassList("adventure-entry", entry);
             card.Summary = null;
             if (node is SceneNode or ObjectGraphNode) Summaries.TryGetValue(node.ViewKey, out card.Summary);
             var row = card.Summary;
@@ -655,19 +722,25 @@ namespace DA2.AdventureFramework.Editor
         {
             var row = card.Summary;
             var size = card.Display.size;
-            bool body = zoom >= .75f && (card.Expanded || card.Node.Kind == CanvasNodeKind.Object);
-            card.Badge.style.display = row == null ? DisplayStyle.None : DisplayStyle.Flex;
-            if (row != null)
+            card.Badge.style.display = card.Node is SceneNode or ObjectGraphNode ? DisplayStyle.Flex : DisplayStyle.None;
+            if (row == null)
+            {
+                card.Badge.text = "Edit";
+                card.Badge.EnableInClassList("adventure-issue", card.Node.HasWarning);
+            }
+            else
             {
                 string errors = row.Errors switch
                 {
                     "Not validated" => "E?", "Out of date" => "Old", "Unread" => "?", _ => $"E{row.ErrorIds.Count}"
                 };
                 string registration = row.Unread && !row.IsScene ? "?" : row.ValidRegistration ? "Reg" : row.Managed ? "ID!" : "Unreg";
+                card.Badge.EnableInClassList("adventure-issue", card.Node.HasWarning || row.ErrorIds.Count > 0 ||
+                    (!row.Unread && row.Managed && !row.ValidRegistration));
                 card.Badge.text = size.x < 180 ? $"{registration} {errors}" :
-                    $"{row.Registration} · {errors}";
+                    size.x < 300 ? $"{registration} {errors}  ·  Edit" : $"{row.Registration} · {errors}  ·  Edit";
             }
-            card.Status.style.display = (row == null || body && row.IsScene && size.y >= 72) ? DisplayStyle.Flex : DisplayStyle.None;
+            card.Status.style.display = (row == null || row.IsScene && zoom >= .75f && size.y >= 72) ? DisplayStyle.Flex : DisplayStyle.None;
             if (card.Node is not ObjectGraphNode) return;
             int slots = row == null ? 0 : Math.Min(CanvasResult.Indicators.Length, IndicatorSlots(size, zoom));
             if (slots == 0)
@@ -694,7 +767,15 @@ namespace DA2.AdventureFramework.Editor
                     card.Indicators.Add(new Button(() => IndicatorClicked?.Invoke(card.Node.ViewKey, name))
                         { name = "indicator-" + name });
                 var button = (Button)card.Indicators[i];
-                button.text = $"{name} {row.Indicator(name)}";
+                string value = row.Indicator(name);
+                button.text = $"{name} {value}";
+                bool configured = !row.Unread && (name switch
+                {
+                    "State" => !string.IsNullOrEmpty(row.State),
+                    "PlayAudio" => row.Audio.Count > 0,
+                    _ => value == "Yes"
+                });
+                button.EnableInClassList("adventure-configured", configured);
                 button.tooltip = card.Element.tooltip;
                 button.style.display = i < slots ? DisplayStyle.Flex : DisplayStyle.None;
             }
@@ -960,6 +1041,10 @@ namespace DA2.AdventureFramework.Editor
                 case Gesture.Resize:
                     UpdateNodePreview(cursor);
                     break;
+                case Gesture.Link:
+                    wireEnd = cursor;
+                    wire.MarkDirtyRepaint();
+                    break;
                 case Gesture.Marquee:
                     ApplyRect(marquee, Bounds(start, cursor));
                     marquee.style.display = DisplayStyle.Flex;
@@ -1038,6 +1123,20 @@ namespace DA2.AdventureFramework.Editor
             if (evt.pointerId != pointerId || evt.button != button)
                 return;
             var cursor = this.WorldToLocal((Vector2)evt.position);
+            if (gesture == Gesture.Link)
+            {
+                var source = linkSource;
+                var drop = ruleDrop;
+                var hit = panel.Pick(evt.position);
+                while (hit != null && hit != this && hit.userData is not ICanvasNode) hit = hit.parent;
+                var target = hit?.userData as ICanvasNode;
+                EndGesture(false);
+                evt.StopPropagation();
+                if (target == null || (cursor - start).sqrMagnitude <= 16) return;
+                if (drop != null) drop(target);
+                else if (source != null && source.NodeId != target.NodeId) LinkRequested?.Invoke(source, target);
+                return;
+            }
             if (gesture == Gesture.Marquee)
                 CompleteMarquee(cursor);
             EndGesture(true);
@@ -1079,6 +1178,13 @@ namespace DA2.AdventureFramework.Editor
                 this.ReleasePointer(id);
 
             if (ShowMap) minimap.MarkDirtyRepaint();
+            if (kind == Gesture.Link)
+            {
+                linkSource = null;
+                ruleDrop = null;
+                wire.MarkDirtyRepaint();
+                return;
+            }
             if (kind == Gesture.Pan)
             {
                 if (commit)
@@ -1376,8 +1482,8 @@ namespace DA2.AdventureFramework.Editor
                 bool selected = visual.Edge.EdgeId == selectedEdge;
                 Color color = selected ? new Color32(255, 213, 130, 255)
                     : visual.MissingFrom || visual.MissingTo ? new Color32(246, 150, 110, 255)
-                    : visual.Edge.Kind == CanvasEdgeKind.Gameplay ? new Color32(134, 213, 154, 255)
-                    : new Color32(128, 186, 223, 255);
+                    : visual.Edge.Kind == CanvasEdgeKind.Gameplay ? new Color32(89, 224, 193, 255)
+                    : new Color32(142, 167, 255, 255);
                 // Preserve crossing order even when the stroke style changes between neighbors.
                 if (curves == 0 || !currentColor.Equals(color))
                 {
@@ -1391,6 +1497,13 @@ namespace DA2.AdventureFramework.Editor
                 }
                 painter.MoveTo(visual.From);
                 painter.BezierCurveTo(visual.FromControl, visual.ToControl, visual.To);
+                if (selected && !visual.MissingTo)
+                {
+                    // The final tangent always enters the input from the left.
+                    painter.MoveTo(visual.To + new Vector2(-10, -6));
+                    painter.LineTo(visual.To);
+                    painter.LineTo(visual.To + new Vector2(-10, 6));
+                }
                 curves++;
             }
             if (curves > 0)
@@ -1406,7 +1519,7 @@ namespace DA2.AdventureFramework.Editor
                 spacing *= 2;
 
             var painter = context.painter2D;
-            painter.strokeColor = new Color32(54, 59, 65, 255);
+            painter.strokeColor = new Color32(33, 40, 53, 255);
             painter.lineWidth = 1f;
             painter.BeginPath();
             for (float x = Mathf.Repeat(pan.x, spacing); x < contentRect.width; x += spacing)

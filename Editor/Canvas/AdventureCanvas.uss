@@ -16,7 +16,7 @@
     flex-grow: 1;
     min-width: 0;
     overflow: hidden;
-    background-color: #26292e;
+    background-color: #141923;
 }
 
 .adventure-content {
@@ -29,31 +29,91 @@
 
 .adventure-node {
     position: absolute;
-    background-color: #30363e;
-    color: #eef1f4;
+    background-color: #202a3e;
+    color: #f3f6ff;
     border-width: 1px;
-    border-color: #59636f;
-    border-radius: 6px;
+    border-color: #566c9f;
+    border-radius: 9px;
     overflow: hidden;
 }
 
+.adventure-scene-frame {
+    background-color: #1b2436;
+}
+
+.adventure-object-node {
+    background-color: #1d2c33;
+    border-color: #42686d;
+}
+
+.adventure-node-header {
+    flex-direction: row;
+    align-items: center;
+    height: 32px;
+    flex-shrink: 0;
+    background-color: #304371;
+    border-left-width: 4px;
+    border-left-color: #99b2ff;
+}
+
+.adventure-object-node .adventure-node-header {
+    background-color: #21464b;
+    border-left-color: #62e1c3;
+}
+
+.adventure-entry > .adventure-node-header {
+    border-left-color: #ffce7a;
+}
+
 .adventure-node-selected {
-    border-color: #88b8ed;
+    border-color: #ffcd79;
     border-width: 2px;
 }
 
 .adventure-node-title {
-    padding: 8px 10px;
-    background-color: #414c59;
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    margin: 0;
+    padding: 0 7px;
+    height: 100%;
+    color: #f6f9ff;
+    font-size: 13px;
+    -unity-text-align: middle-left;
     -unity-font-style: bold;
     overflow: hidden;
     white-space: nowrap;
     text-overflow: ellipsis;
 }
 
+.adventure-node-header > Button, .adventure-edge-proxy {
+    background-color: #192842;
+    color: #e5edff;
+    border-width: 1px;
+    border-color: #5874aa;
+    border-radius: 5px;
+    -unity-font-style: bold;
+}
+
+.adventure-node-header > Button {
+    width: 21px;
+    height: 21px;
+    padding: 0;
+    margin: 0 5px 0 0;
+}
+
+.adventure-node-header > Button:hover, .adventure-edge-proxy:hover {
+    background-color: #47649e;
+}
+
 .adventure-node-status {
-    padding: 9px 10px;
-    color: #c4cdd8;
+    margin: 0;
+    padding: 3px 15px;
+    font-size: 11px;
+    color: #c2d2ee;
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
 }
 
 .adventure-warning {
@@ -66,8 +126,17 @@
     bottom: 0;
     width: 15px;
     height: 15px;
-    background-color: #596777;
-    border-top-left-radius: 7px;
+    border-bottom-width: 3px;
+    border-right-width: 3px;
+    border-color: #708598;
+    border-bottom-right-radius: 7px;
+}
+
+#canvas-minimap {
+    border-color: #465a76;
+    border-width: 1px;
+    border-radius: 6px;
+    overflow: hidden;
 }
 
 .adventure-sidebar {
@@ -98,31 +167,6 @@
     margin-top: 10px;
 }
 
-.adventure-node-header {
-    flex-direction: row;
-    background-color: #414c59;
-}
-
-.adventure-node-header > .adventure-node-title {
-    flex-grow: 1;
-    flex-shrink: 1;
-    min-width: 0;
-}
-
-.adventure-scene-frame {
-    background-color: #28313b;
-    border-color: #627d98;
-}
-
-.adventure-scene-frame.adventure-node-selected {
-    border-color: #88b8ed;
-}
-
-.adventure-object-node .adventure-node-header,
-.adventure-object-node .adventure-node-title {
-    background-color: #39534f;
-}
-
 .adventure-marquee {
     position: absolute;
     border-width: 1px;
@@ -146,11 +190,21 @@
 .adventure-badge {
     align-self: center;
     font-size: 10px;
-    margin-right: 3px;
+    margin: 0 5px 0 0;
+    padding: 2px 5px;
+    border-radius: 5px;
+    background-color: rgba(10, 18, 31, 0.55);
+    color: #d6e4ff;
     flex-shrink: 0;
 }
 
+.adventure-badge.adventure-issue {
+    color: #ffe3cb;
+    background-color: #873f35;
+}
+
 .adventure-indicators {
+    margin-top: 6px;
     flex-direction: row;
     flex-wrap: wrap;
     margin-left: 6px;
@@ -159,13 +213,28 @@
 
 .adventure-indicators > Button {
     width: 100px;
-    height: 19px;
-    margin: 0 1px;
-    padding: 0 2px;
+    height: 17px;
+    margin: 1px;
+    border-radius: 4px;
+    border-width: 0;
+    background-color: #263942;
+    color: #b0c2ce;
+    -unity-text-align: middle-left;
+    padding: 0 6px;
     font-size: 10px;
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
+}
+
+.adventure-indicators > .adventure-configured {
+    background-color: #205148;
+    color: #9bf6d9;
+}
+
+.adventure-indicators > Button:hover {
+    background-color: #386574;
+    color: #ffffff;
 }
 
 .adventure-diagram {
@@ -202,4 +271,94 @@
 .adventure-diagram .flow-branch {
     background-color: rgb(42, 66, 81);
     -unity-font-style: bold;
+}
+
+/* The layout sockets line up with CanvasEdgeVisual at y = 42. */
+.adventure-in, .adventure-out {
+    position: absolute;
+    top: 35px;
+    width: 11px;
+    height: 11px;
+    border-radius: 6px;
+    border-width: 2px;
+    border-color: #9eb8ff;
+    background-color: #182339;
+}
+.adventure-in { left: 0; }
+.adventure-out { right: 0; background-color: #a7baff; }
+.adventure-out:hover { background-color: #ffce7a; border-color: #fff1d2; }
+.adventure-node-header > .adventure-badge:hover {
+    background-color: #4263a2;
+    color: #ffffff;
+}
+.adventure-gameplay-port {
+    background-color: #214942;
+    border-right-width: 5px;
+    border-right-color: #67e3be;
+    color: #acffe6;
+    padding: 5px 8px;
+    margin: 4px 0;
+    -unity-font-style: bold;
+}
+.adventure-gameplay-port:hover { background-color: #306458; }
+
+.adventure-sidebar.adventure-inline {
+    position: absolute;
+    width: 352px;
+    height: 410px;
+    max-width: 100%;
+    max-height: 100%;
+    padding: 8px;
+    background-color: #202936;
+    border-width: 1px;
+    border-color: #ffcd79;
+    border-radius: 8px;
+    overflow: hidden;
+}
+.adventure-inline .adventure-inspector {
+    min-height: 0;
+    margin-top: 4px;
+}
+.adventure-inline Label {
+    color: #e1eaf6;
+    white-space: normal;
+}
+.adventure-inline Button {
+    background-color: #34445c;
+    border-width: 0;
+    border-radius: 4px;
+    color: #e9f2ff;
+    padding: 4px 8px;
+    margin: 2px;
+    min-height: 22px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.adventure-inline Button:hover { background-color: #415e81; }
+.adventure-inline #finish-node-edit {
+    background-color: #374e7a;
+    -unity-font-style: bold;
+    height: 28px;
+    flex-shrink: 0;
+}
+.adventure-inline #node-owner, .adventure-inline #node-place {
+    background-color: #22504d;
+    color: #aff6e4;
+}
+.adventure-inline #node-owner:hover, .adventure-inline #node-place:hover { background-color: #30655f; }
+.adventure-inline .adventure-message { max-height: 70px; overflow: hidden; }
+#node-edit-bar {
+    flex-direction: row;
+    align-items: center;
+    flex-shrink: 0;
+}
+#node-edit-bar > Label {
+    flex-grow: 1;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    -unity-font-style: bold;
+    font-size: 14px;
 }

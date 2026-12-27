@@ -364,16 +364,19 @@ namespace DA2.AdventureFramework.Editor
             toolbar.Add(filterButton);
             toolbar.Add(new ToolbarButton(ValidatePreview) { text = "Validate" });
             AddOverflow(toolbar);
-            root.Add(toolbar);
-            root.Add(filterBar);
-            root.Add(filterCount);
+            var controls = new VisualElement { name = "canvas-controls" };
+            controls.style.flexShrink = 0;
+            controls.Add(toolbar);
+            controls.Add(filterBar);
+            controls.Add(filterCount);
+            root.Add(controls);
 
             var body = new VisualElement();
             body.AddToClassList("adventure-body");
             viewport = new CanvasViewport();
             viewport.ViewRequested += VisitView;
             viewport.LockedSkipped += count => message.text = $"{count} locked skipped";
-            viewport.IndicatorClicked += OpenIndicator;
+            viewport.IndicatorClicked += (key, indicator) => OpenIndicator(key, indicator, true);
             viewport.Snap = snap.value;
             viewport.RegisterCallback<AttachToPanelEvent>(_ => Subscribe());
             viewport.RegisterCallback<DetachFromPanelEvent>(_ => Unsubscribe());
@@ -426,6 +429,31 @@ namespace DA2.AdventureFramework.Editor
             message.AddToClassList("adventure-message");
             sidebar.Add(message);
             body.Add(sidebar);
+            SetupNodeEditor(sidebar);
+
+            // Local to this view. Leave filter visibility, selection and saved layout untouched.
+            void Present(bool enabled)
+            {
+                EndNodeEdit(true);
+                presenting = enabled;
+                controls.style.display = sidebar.style.display = enabled ? DisplayStyle.None : DisplayStyle.Flex;
+                current.Focus();
+            }
+            view.menu.AppendAction("Presentation Mode (Esc to exit)", _ => Present(true));
+            current.RegisterCallback<KeyDownEvent>(evt =>
+            {
+                if (!presenting || current.IsGesturing ||
+                    evt.keyCode != KeyCode.Escape) return;
+                Present(false);
+                evt.StopImmediatePropagation();
+            }, TrickleDown.TrickleDown);
+            current.ContextMenuRequested += (menu, _, _) =>
+            {
+                if (!presenting) return;
+                menu.AppendSeparator();
+                menu.AppendAction("Frame All", _ => FrameCurrentGraph());
+                menu.AppendAction("Exit Presentation Mode", _ => Present(false));
+            };
             root.Add(body);
 
             Run(() =>
@@ -1153,7 +1181,7 @@ namespace DA2.AdventureFramework.Editor
                 });
         }
 
-        private void OpenIndicator(string key, string indicator)
+        private void OpenIndicator(string key, string indicator, bool inline = false)
         {
             if (detail != null && detail.ViewKey == key)
             {
@@ -1161,12 +1189,18 @@ namespace DA2.AdventureFramework.Editor
                 editing = false;
                 focusedRule = null;
             }
-            SelectNode(key);
+            if (inline && editingKey != key && viewport.TryHeader(key, out _)) EditNode(key);
+            else SelectNode(key);
             var node = FindObjectNode(key);
             if (node == null || !summaries.TryGetValue(key, out var row)) return;
             if (!node.Target)
             {
                 Note("Open the scene to configure this object.");
+                return;
+            }
+            if (indicator == "State" && editingKey == key && inspector.Q<TextField>("node-default-state") is { } state)
+            {
+                state.Focus();
                 return;
             }
             if (indicator == "Animator" || indicator == "State")
@@ -1222,8 +1256,11 @@ namespace DA2.AdventureFramework.Editor
 
         private void DrawObjectInspector(ObjectGraphNode node)
         {
-            inspector.Add(new Label(node.Title));
-            inspector.Add(new Label(node.Subtitle));
+            if (editingKey == null)
+            {
+                inspector.Add(new Label(node.Title));
+                inspector.Add(new Label(node.Subtitle));
+            }
             if (node.Unloaded)
             {
                 inspector.Add(new Button(() => Run(() => SceneAssetCommands.Open(ResolveScene(node.SceneGuid))))
@@ -1233,6 +1270,16 @@ namespace DA2.AdventureFramework.Editor
 
             if (node.HasWarning)
                 inspector.Add(new HelpBox("Use Manage Objects to resolve the missing or duplicate ID.", HelpBoxMessageType.Warning));
+
+            var name = new TextField("Name") { value = node.Title };
+            inspector.Add(name);
+            var rename = new Button(() => Run(() =>
+            {
+                ObjectAuthoring.Rename(node.Target, name.value);
+                RefreshObjects();
+            })) { text = "Rename Object" };
+            rename.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
+            inspector.Add(rename);
 
             var editInstance = new Button(() =>
             {
@@ -1293,15 +1340,6 @@ namespace DA2.AdventureFramework.Editor
                 }
             }
 
-            var name = new TextField("Name") { value = node.Title };
-            inspector.Add(name);
-            var rename = new Button(() => Run(() =>
-            {
-                ObjectAuthoring.Rename(node.Target, name.value);
-                RefreshObjects();
-            })) { text = "Rename Object" };
-            rename.SetEnabled(!EditorApplication.isPlayingOrWillChangePlaymode);
-            inspector.Add(rename);
             var duplicate = new Button(() => Run(() => DuplicateObject(node))) { text = "Duplicate Object" };
             var delete = new Button(() => Run(() => DeleteObject(node))) { text = "Delete Object…" };
             duplicate.SetEnabled(node.Object && !EditorApplication.isPlayingOrWillChangePlaymode);
@@ -1322,22 +1360,10 @@ namespace DA2.AdventureFramework.Editor
                 (port.Destination == CanvasNodeKind.Object && string.IsNullOrEmpty(value) ? "This Object" : "Choose Scene"));
             row.Add(label);
             var handle = new Label($"Drag to {port.Destination}") { pickingMode = PickingMode.Position };
+            handle.AddToClassList("adventure-gameplay-port");
             row.Add(handle);
             handle.RegisterCallback<PointerDownEvent>(evt =>
-            {
-                if (evt.button == 0)
-                    handle.CapturePointer(evt.pointerId);
-            });
-            handle.RegisterCallback<PointerUpEvent>(evt =>
-            {
-                if (!handle.HasPointerCapture(evt.pointerId))
-                    return;
-                handle.ReleasePointer(evt.pointerId);
-                var hit = handle.panel.Pick(evt.position);
-                while (hit != null && hit.userData is not ICanvasNode)
-                    hit = hit.parent;
-                ConnectRulePort(port, hit?.userData as ICanvasNode);
-            });
+                viewport.BeginRuleLink(evt, target => ConnectRulePort(port, target)));
             row.Add(new Button(() =>
             {
                 activeRulePort = port;
@@ -1446,6 +1472,10 @@ namespace DA2.AdventureFramework.Editor
         private void DrawInspector()
         {
             CancelSceneDetails();
+            if (editingKey != null && (editingKey != (selectedObjectKey ?? selectedGuid) ||
+                !viewport.TryHeader(editingKey, out _) || showUsages || showingReport || detail != null ||
+                !string.IsNullOrWhiteSpace(search?.value))) EndNodeEdit(false);
+            PositionNodeEditor();
             inspector.Clear();
             sceneNameField = null;
             nodePositionField = null;
@@ -1484,6 +1514,12 @@ namespace DA2.AdventureFramework.Editor
             var objectNode = FindObjectNode(selectedObjectKey);
             if (objectNode != null && (objectNode.Target || objectNode.Unloaded))
             {
+                if (editingKey != null)
+                {
+                    DrawObjectParameters(objectNode);
+                    DrawObjectInspector(objectNode);
+                    return;
+                }
                 if (summaries.TryGetValue(objectNode.ViewKey, out var summary))
                 {
                     Note(summary.Summary);
@@ -1504,13 +1540,14 @@ namespace DA2.AdventureFramework.Editor
                 return;
             }
 
+            if (editingKey != null) DrawSceneParameters(node);
             inspector.Add(new Button(() => ShowUsages(new ReferenceKey(default, ReferenceKind.Scene,
                 workspace.Game?.Scenes.FirstOrDefault(r => r.UnityGuid == node.SceneGuid)?.SceneId.ToString())))
                 { text = "Find Usages" });
             var heading = new Label(node.Title);
             heading.AddToClassList("adventure-inspector-title");
             inspector.Add(heading);
-            if (summaries.TryGetValue(node.SceneGuid, out var info)) Note(info.Summary);
+            if (editingKey == null && summaries.TryGetValue(node.SceneGuid, out var info)) Note(info.Summary);
 
             var path = new Label(node.AssetPath);
             path.AddToClassList("adventure-path");
@@ -1687,6 +1724,8 @@ namespace DA2.AdventureFramework.Editor
         {
             if (item != null && !EditorApplication.isPlayingOrWillChangePlaymode)
             {
+                if (item is SceneNode or ObjectGraphNode)
+                    menu.AppendAction("Edit Node", _ => EditNode(item.ViewKey));
                 var targets = viewport.Targets(item);
                 void AddLayout(string label, CanvasWorkspace.Arrangement mode) =>
                     menu.AppendAction(label, _ => Run(() =>

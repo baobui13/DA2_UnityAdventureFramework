@@ -297,6 +297,18 @@ namespace DA2.AdventureFramework.Editor
             });
         }
 
+        internal static void SetDefaultState(AdventureObjectIdentity identity, GameConfig game, string value)
+        {
+            var target = RequireIdentity(identity);
+            ValidateObject(target, game);
+            string state = value?.Trim();
+            if (string.IsNullOrEmpty(state)) throw new InvalidOperationException("Enter a default state.");
+            if (state == identity.AuthoredDefaults.State.ToString()) return;
+            using var data = new SerializedObject(identity);
+            data.FindProperty("authoredDefaults.state.value").stringValue = state;
+            if (data.ApplyModifiedProperties()) MarkChanged(target.scene);
+        }
+
         public static void Move(AdventureObjectIdentity identity, GameConfig game, string destinationGuid)
         {
             if (!game)
